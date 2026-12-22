@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/skip2/go-qrcode"
@@ -27,8 +28,13 @@ import (
 //go:embed web/index.html
 var webFS embed.FS
 
-var destDir string    // папка, куда сохраняем принятые файлы
-var primaryURL string // главный адрес для телефона (показываем в QR)
+var destDir string // папка, куда сохраняем принятые файлы
+var servePort int  // порт, на котором слушаем (нужен для пересчёта адреса)
+
+var (
+	primaryURL string // главный адрес для телефона (показываем в QR)
+	urlMu      sync.Mutex
+)
 
 func main() {
 	port := flag.Int("port", 8765, "порт для прослушивания")
@@ -57,10 +63,9 @@ func main() {
 		IdleTimeout:  120 * time.Second,
 	}
 
-	urls := lanURLs(*port)
-	if len(urls) > 0 {
-		primaryURL = urls[0]
-	}
+	servePort = *port
+	urls := lanURLs(servePort) // печатаем все адреса при старте
+	refreshURL()               // и запоминаем главный (он же будет обновляться)
 	fmt.Println("=== FlyFile ===")
 	fmt.Println("Папка сохранения:", destDir)
 	fmt.Println("Адреса, которые нужно ввести на телефоне:")
@@ -118,6 +123,24 @@ func lanURLs(port int) []string {
 		return preferred(urls[i]) > preferred(urls[j])
 	})
 	return urls
+}
+
+// refreshURL пересчитывает главный LAN-адрес. Вызывается при каждом /info и /qr,
+// так что QR и ссылка не устаревают, если IP поменялся (переподключение Wi-Fi и т.п.).
+func refreshURL() string {
+	urls := lanURLs(servePort)
+	urlMu.Lock()
+	defer urlMu.Unlock()
+	if len(urls) > 0 {
+		primaryURL = urls[0] // обновляем только когда адрес реально найден
+	}
+	return primaryURL
+}
+
+func currentURL() string {
+	urlMu.Lock()
+	defer urlMu.Unlock()
+	return primaryURL
 }
 
 func preferred(url string) int {
@@ -252,6 +275,7 @@ func handleFiles(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 		Size int64  `json:"size"`
 		Time string `json:"time"`
+		mt   time.Time // реальное время для сортировки (в JSON не попадает)
 	}
 	files := make([]fileInfo, 0, len(entries)) // не null, а [] — иначе страница получает null
 	for _, e := range entries {
@@ -262,14 +286,16 @@ func handleFiles(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
+		mt := info.ModTime()
 		files = append(files, fileInfo{
 			Name: e.Name(),
 			Size: info.Size(),
-			Time: info.ModTime().Format("02.01.2006 15:04"),
+			Time: mt.Format("02.01.2006 15:04"),
+			mt:   mt,
 		})
 	}
-	// Сначала свежие сверху.
-	sort.Slice(files, func(i, j int) bool { return files[i].Time > files[j].Time })
+	// Сначала свежие сверху — по настоящему времени, а не по строке.
+	sort.Slice(files, func(i, j int) bool { return files[i].mt.After(files[j].mt) })
 	if len(files) > 50 {
 		files = files[:50]
 	}
@@ -278,16 +304,17 @@ func handleFiles(w http.ResponseWriter, r *http.Request) {
 
 // handleInfo отдаёт адрес сервера текстом (для окна Windows-приложения).
 func handleInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]any{"url": primaryURL, "dest": destDir})
+	writeJSON(w, map[string]any{"url": refreshURL(), "dest": destDir})
 }
 
 // handleQR отдаёт QR-код (PNG) с адресом сервера — телефон сканирует камерой.
 func handleQR(w http.ResponseWriter, r *http.Request) {
-	if primaryURL == "" {
+	url := refreshURL()
+	if url == "" {
 		http.Error(w, "нет доступного адреса", http.StatusNotFound)
 		return
 	}
-	png, err := qrcode.Encode(primaryURL, qrcode.Medium, 512)
+	png, err := qrcode.Encode(url, qrcode.Medium, 512)
 	if err != nil {
 		http.Error(w, "не удалось построить QR", http.StatusInternalServerError)
 		return

@@ -22,11 +22,9 @@ class FlyFileApp
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                     "FlyFile", "settings.txt");
 
-    // Ссылки для кнопок внизу окна. Автор пришлёт их позже — тогда впиши сюда
-    // (например DonateUrl = "https://www.donationalerts.ru/..." и т.п.).
-    // Пока ссылка пуста, кнопка честно скажет, что ссылка появится позже.
-    static readonly string DonateUrl = "";   // TODO: ссылка на DonationAlerts
-    static readonly string TelegramUrl = ""; // TODO: ссылка на Telegram-канал
+    // Ссылки для кнопок внизу окна.
+    static readonly string DonateUrl = "https://www.donationalerts.com/r/kowareyuu";
+    static readonly string TelegramUrl = "https://t.me/kowareyuuwasbroken";
 
     // Палитра: тёмно-синяя с фиолетовым акцентом
     internal static readonly Color BG = Color.FromArgb(0x0a, 0x11, 0x22);
