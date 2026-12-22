@@ -253,10 +253,10 @@ func handleFiles(w http.ResponseWriter, r *http.Request) {
 		Size int64  `json:"size"`
 		Time string `json:"time"`
 	}
-	var files []fileInfo
+	files := make([]fileInfo, 0, len(entries)) // не null, а [] — иначе страница получает null
 	for _, e := range entries {
-		if e.IsDir() {
-			continue
+		if e.IsDir() || strings.HasSuffix(e.Name(), ".part") {
+			continue // недописанные временные файлы не показываем
 		}
 		info, err := e.Info()
 		if err != nil {
