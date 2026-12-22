@@ -1,0 +1,826 @@
+// FlyFile.exe — окно управления сервером FlyFile на Windows.
+// Компиляция (C# 5, без внешних зависимостей):
+//   rc.exe /fo flyfile.res flyfile.rc
+//   csc.exe /nologo /target:winexe /out:FlyFile.exe
+//       /r:System.dll /r:System.Drawing.dll /win32res:flyfile.res launcher.cs
+//   inject_manifest.exe FlyFile.exe flyfile.manifest   (манифест нельзя
+//       передать csc вместе с /win32res — встраиваем через UpdateResource)
+// Важно: имя НЕ должно совпадать с именем сервера FlyFileServer.exe.
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Windows.Forms;
+using System.Runtime.InteropServices;
+
+class FlyFileApp
+{
+    static readonly string SettingsPath =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    "FlyFile", "settings.txt");
+
+    // Ссылки для кнопок внизу окна. Автор пришлёт их позже — тогда впиши сюда
+    // (например DonateUrl = "https://www.donationalerts.ru/..." и т.п.).
+    // Пока ссылка пуста, кнопка честно скажет, что ссылка появится позже.
+    static readonly string DonateUrl = "";   // TODO: ссылка на DonationAlerts
+    static readonly string TelegramUrl = ""; // TODO: ссылка на Telegram-канал
+
+    // Палитра: тёмно-синяя с фиолетовым акцентом
+    internal static readonly Color BG = Color.FromArgb(0x0a, 0x11, 0x22);
+    internal static readonly Color PANEL = Color.FromArgb(0x12, 0x1a, 0x30);
+    internal static readonly Color CARD = Color.FromArgb(0x1a, 0x25, 0x47);
+    internal static readonly Color FIELD = Color.FromArgb(0x0e, 0x15, 0x26);
+    internal static readonly Color ACCENT_DEEP = Color.FromArgb(0x1d, 0x4e, 0xd8);
+    internal static readonly Color ACCENT = Color.FromArgb(0x25, 0x63, 0xeb);
+    internal static readonly Color ACCENT_LIGHT = Color.FromArgb(0x3b, 0x82, 0xf6);
+    internal static readonly Color TEXT = Color.FromArgb(0xe6, 0xec, 0xff);
+    internal static readonly Color MUTED = Color.FromArgb(0x8e, 0xa0, 0xc6);
+    internal static readonly Color BORDER = Color.FromArgb(0x2a, 0x3a, 0x66);
+    internal static readonly Color PURPLE = Color.FromArgb(0x94, 0x00, 0xd3);
+
+    // DPI-масштаб (в манифесте объявлен PerMonitorV2, координаты умножаем на масштаб)
+    internal static float Scale = 1f;
+    internal static int S(int v) { return (int)Math.Round(v * Scale); }
+    static Font F(float pt, FontStyle style) { return new Font("Segoe UI", pt * Scale, style); }
+
+    // Перетаскивание окна без системной рамки
+    [DllImport("user32.dll")]
+    static extern bool ReleaseCapture();
+    [DllImport("user32.dll")]
+    static extern int SendMessage(IntPtr hWnd, int msg, int wParam, int lParam);
+    [DllImport("user32.dll")]
+    static extern uint GetDpiForSystem();
+    const int WM_NCLBUTTONDOWN = 0xA1;
+    const int HTCAPTION = 0x2;
+
+    // Элементы окна
+    internal static FlyForm form;
+    static RoundedField folderField, portField;
+    static GradientButton runButton, browseButton;
+    static GlyphButton minButton, closeButton;
+    static Label statusLabel, urlLabel, hintLabel, statusDot;
+    static Label qrWait;
+    static PictureBox qrBox;
+    static Timer refreshTimer, flashTimer;
+
+    // Сервер
+    static bool running;
+    static System.Diagnostics.Process server;
+    static int port = 8765;
+    static string lastQrUrl = ""; // адрес, для которого уже построен QR (кэш)
+    static string folder = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "FlyFile");
+
+    static void Main()
+    {
+        // Реальный DPI системы (125% => 1.25). На старых Windows функции нет — тогда 1.
+        try { Scale = GetDpiForSystem() / 96f; }
+        catch { Scale = 1f; }
+
+        Application.EnableVisualStyles();
+        BuildUi();
+        LoadSettings();
+        Application.Run(form);
+    }
+
+    static void BuildUi()
+    {
+        form = new FlyForm();
+        form.Text = "FlyFile";
+        form.FormBorderStyle = FormBorderStyle.None; // системную рамку заменяем своей панелью
+        form.ClientSize = new Size(S(460), S(686));
+        form.StartPosition = FormStartPosition.CenterScreen;
+        form.BackColor = BG;
+
+        // Значок приложения (логотип) — для панели задач и alt-tab
+        string icoPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "flyfile.ico");
+        if (File.Exists(icoPath))
+        {
+            try { form.Icon = new Icon(icoPath); }
+            catch { }
+        }
+
+        // Тонкая рамка по краю окна
+        form.Paint += (s, e) =>
+        {
+            using (var pen = new Pen(BORDER, 1f))
+                e.Graphics.DrawRectangle(pen, 0, 0, form.Width - 1, form.Height - 1);
+        };
+
+        // — Кастомная верхняя панель (заменяет системный заголовок)
+        var titleBar = new Panel();
+        titleBar.Location = new Point(0, 0);
+        titleBar.Size = new Size(S(460), S(54));
+        titleBar.BackColor = PANEL;
+        titleBar.Paint += (s, e) =>
+        {
+            var strip = new Rectangle(0, titleBar.Height - S(3), titleBar.Width, S(3));
+            using (var brush = new LinearGradientBrush(strip, ACCENT_DEEP, PURPLE, LinearGradientMode.Horizontal))
+                e.Graphics.FillRectangle(brush, strip);
+        };
+        form.Controls.Add(titleBar);
+
+        var barLogo = new PictureBox();
+        barLogo.Location = new Point(S(12), S(10));
+        barLogo.Size = new Size(S(32), S(32));
+        barLogo.Image = BuildLogo(S(32));
+        titleBar.Controls.Add(barLogo);
+
+        var barTitle = new TLabel();
+        barTitle.Text = "FlyFile";
+        barTitle.Font = F(11, FontStyle.Bold);
+        barTitle.ForeColor = TEXT;
+        barTitle.Location = new Point(S(52), S(13));
+        barTitle.AutoSize = true;
+        titleBar.Controls.Add(barTitle);
+
+        var barStatus = new TLabel();
+        barStatus.Text = "· приём файлов с телефона";
+        barStatus.Font = F(9, FontStyle.Regular);
+        barStatus.ForeColor = MUTED;
+        barStatus.Location = new Point(S(128), S(17));
+        barStatus.AutoSize = true;
+        titleBar.Controls.Add(barStatus);
+
+        minButton = new GlyphButton("—", S(392), S(9));
+        minButton.Click += (s, e) => form.WindowState = FormWindowState.Minimized;
+        titleBar.Controls.Add(minButton);
+
+        closeButton = new GlyphButton("✕", S(426), S(9));
+        closeButton.Click += (s, e) => form.Close();
+        titleBar.Controls.Add(closeButton);
+
+        // Перетаскивание окна за панель
+        MouseEventHandler drag = (s, e) =>
+        {
+            if (e.Button != MouseButtons.Left) return;
+            ReleaseCapture();
+            SendMessage(form.Handle, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+        };
+        titleBar.MouseDown += drag;
+        barLogo.MouseDown += drag;
+        barTitle.MouseDown += drag;
+        barStatus.MouseDown += drag;
+
+        // — Карточка настроек: папка + порт (выровнены по одному левому краю)
+        var card = new CardPanel();
+        card.Location = new Point(S(16), S(66));
+        card.Size = new Size(S(428), S(140));
+        card.BackColor = CARD;
+        form.Controls.Add(card);
+
+        var lblFolder = new TLabel();
+        lblFolder.Text = "Папка сохранения";
+        lblFolder.Font = F(9, FontStyle.Regular);
+        lblFolder.ForeColor = MUTED;
+        lblFolder.Location = new Point(S(14), S(12));
+        lblFolder.AutoSize = true;
+        card.Controls.Add(lblFolder);
+
+        folderField = new RoundedField();
+        folderField.Location = new Point(S(14), S(32));
+        folderField.Size = new Size(S(316), S(32));
+        folderField.Font = F(9, FontStyle.Regular);
+        card.Controls.Add(folderField);
+
+        browseButton = new GradientButton("Обзор…", S(334), S(32), S(80), S(32));
+        browseButton.Font = F(9, FontStyle.Regular);
+        browseButton.Click += BrowseClick;
+        card.Controls.Add(browseButton);
+
+        var lblPort = new TLabel();
+        lblPort.Text = "Порт";
+        lblPort.Font = F(9, FontStyle.Regular);
+        lblPort.ForeColor = MUTED;
+        lblPort.Location = new Point(S(14), S(78));
+        lblPort.AutoSize = true;
+        card.Controls.Add(lblPort);
+
+        portField = new RoundedField();
+        portField.Location = new Point(S(14), S(98));
+        portField.Size = new Size(S(140), S(32));
+        portField.Font = F(9, FontStyle.Regular);
+        card.Controls.Add(portField);
+        portField.Value = "8765";
+
+        var lblPortHint = new TLabel();
+        lblPortHint.Text = "· с этого порта телефон будет скачивать файлы";
+        lblPortHint.Font = F(9, FontStyle.Regular);
+        lblPortHint.ForeColor = MUTED;
+        lblPortHint.Location = new Point(S(162), S(102));
+        lblPortHint.AutoSize = true;
+        card.Controls.Add(lblPortHint);
+
+        // — Запуск
+        runButton = new GradientButton("Запустить сервер", S(16), S(218), S(428), S(48));
+        runButton.Font = F(11, FontStyle.Bold);
+        runButton.Click += RunClick;
+        form.Controls.Add(runButton);
+
+        // Индикатор состояния: цветная точка + текст (одинаковый шрифт и базовая линия)
+        statusDot = new TLabel();
+        statusDot.Text = "●";
+        statusDot.Font = F(9, FontStyle.Regular);
+        statusDot.ForeColor = MUTED;
+        statusDot.Location = new Point(S(16), S(278));
+        statusDot.AutoSize = true;
+        form.Controls.Add(statusDot);
+
+        statusLabel = new TLabel();
+        statusLabel.Font = F(9, FontStyle.Regular);
+        statusLabel.ForeColor = MUTED;
+        statusLabel.Location = new Point(S(32), S(274));
+        statusLabel.Size = new Size(S(412), S(44));
+        statusLabel.Text = "Сервер не запущен.";
+        form.Controls.Add(statusLabel);
+
+        // — QR-код в рамке с градиентом
+        var qrFrame = new GradientPanel();
+        qrFrame.Location = new Point(S(114), S(324));
+        qrFrame.Size = new Size(S(232), S(232));
+        qrFrame.GradientFrom = ACCENT_DEEP;
+        qrFrame.GradientTo = PURPLE;
+        qrFrame.BackColor = PANEL; // фон для вложенных меток (саму панель рисует градиент)
+        form.Controls.Add(qrFrame);
+
+        qrBox = new PictureBox();
+        qrBox.Location = new Point(S(6), S(6));
+        qrBox.Size = new Size(S(220), S(220));
+        qrBox.SizeMode = PictureBoxSizeMode.Zoom;
+        qrBox.BorderStyle = BorderStyle.None;
+        qrBox.BackColor = PANEL;
+        qrFrame.Controls.Add(qrBox);
+
+        qrWait = new TLabel();
+        qrWait.Font = F(9, FontStyle.Regular);
+        qrWait.ForeColor = MUTED;
+        qrWait.Size = new Size(S(220), S(220));
+        qrWait.Location = new Point(S(6), S(6));
+        qrWait.TextAlign = ContentAlignment.MiddleCenter;
+        qrWait.Text = "Запусти сервер —\nздесь появится QR-код";
+        qrFrame.Controls.Add(qrWait);
+
+        urlLabel = new TLabel();
+        urlLabel.Font = F(9, FontStyle.Bold);
+        urlLabel.ForeColor = TEXT;
+        urlLabel.Location = new Point(S(16), S(562));
+        urlLabel.Size = new Size(S(428), S(26));
+        urlLabel.TextAlign = ContentAlignment.MiddleCenter;
+        urlLabel.Text = "";
+        urlLabel.Cursor = Cursors.Hand;
+        // Клик по ссылке копирует её в буфер обмена
+        urlLabel.Click += (s, e) =>
+        {
+            if (urlLabel.Text.Length == 0) return;
+            try { Clipboard.SetText(urlLabel.Text); }
+            catch { return; }
+            // Короткая подсветка «скопировано»
+            urlLabel.ForeColor = ACCENT_LIGHT;
+            if (flashTimer == null)
+            {
+                flashTimer = new Timer();
+                flashTimer.Tick += (t2, t3) => { flashTimer.Stop(); urlLabel.ForeColor = TEXT; };
+            }
+            flashTimer.Interval = 900;
+            flashTimer.Stop();
+            flashTimer.Start();
+        };
+        form.Controls.Add(urlLabel);
+
+        hintLabel = new TLabel();
+        hintLabel.Font = F(9, FontStyle.Regular);
+        hintLabel.ForeColor = MUTED;
+        hintLabel.Location = new Point(S(16), S(590));
+        hintLabel.Size = new Size(S(428), S(44)); // в две строки, чтобы текст не обрезался
+        hintLabel.TextAlign = ContentAlignment.MiddleCenter;
+        hintLabel.Text = "Наведи камеру телефона на QR-код — страница откроется сама.\nКлик по ссылке копирует её.";
+        form.Controls.Add(hintLabel);
+
+        // — Ссылки внизу окна: поддержать автора и телеграм-канал
+        var donateButton = new LinkButton("♥  Поддержать автора", DonateUrl, S(16), S(644), S(190), S(32));
+        form.Controls.Add(donateButton);
+        var tgButton = new LinkButton("✈  Telegram", TelegramUrl, S(254), S(644), S(190), S(32));
+        form.Controls.Add(tgButton);
+
+        refreshTimer = new Timer();
+        refreshTimer.Interval = 2000;
+        refreshTimer.Tick += RefreshTick;
+
+        form.FormClosing += FormClosing;
+    }
+
+    // Логотип: синий скруглённый квадрат + белая стрелка вниз в «приёмник».
+    static Bitmap BuildLogo(int size)
+    {
+        var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = SmoothingMode.HighQuality;
+            float s = size / 120f;
+
+            var badge = new RectangleF(8 * s, 8 * s, 104 * s, 104 * s);
+            using (var brush = new LinearGradientBrush(badge,
+                Color.FromArgb(0x1d, 0x4e, 0xd8), Color.FromArgb(0x3b, 0x82, 0xf6),
+                LinearGradientMode.ForwardDiagonal))
+            using (var path = RoundedRect(badge, 28 * s))
+                g.FillPath(brush, path);
+
+            using (var penThin = new Pen(Color.White, 8 * s))
+            {
+                penThin.StartCap = LineCap.Round;
+                penThin.EndCap = LineCap.Round;
+                g.DrawLine(penThin, 32 * s, 92 * s, 88 * s, 92 * s); // приёмник
+            }
+            using (var pen = new Pen(Color.White, 10 * s))
+            {
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                g.DrawLine(pen, 60 * s, 26 * s, 60 * s, 58 * s);      // ствол стрелки
+                g.DrawLines(pen, new PointF[] {
+                    new PointF(44 * s, 56 * s),
+                    new PointF(60 * s, 72 * s),
+                    new PointF(76 * s, 56 * s) });                      // наконечник
+            }
+        }
+        return bmp;
+    }
+
+    internal static GraphicsPath RoundedRect(RectangleF r, float radius)
+    {
+        var path = new GraphicsPath();
+        float d = radius * 2;
+        path.AddArc(r.X, r.Y, d, d, 180, 90);
+        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    static void LoadSettings()
+    {
+        try
+        {
+            if (File.Exists(SettingsPath))
+            {
+                string[] lines = File.ReadAllLines(SettingsPath);
+                if (lines.Length >= 2)
+                {
+                    folder = lines[0];
+                    int p;
+                    if (int.TryParse(lines[1], out p) && p > 0 && p <= 65535) port = p;
+                }
+            }
+        }
+        catch { }
+        folderField.Value = folder;
+        portField.Value = port.ToString();
+    }
+
+    static void SaveSettings()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath));
+            File.WriteAllLines(SettingsPath, new[] { folderField.Value.Trim(), portField.Value.Trim() });
+        }
+        catch { }
+    }
+
+    static void BrowseClick(object sender, EventArgs e)
+    {
+        using (var dialog = new FolderBrowserDialog())
+        {
+            if (Directory.Exists(folderField.Value)) dialog.SelectedPath = folderField.Value;
+            if (dialog.ShowDialog(form) == DialogResult.OK)
+            {
+                folderField.Value = dialog.SelectedPath;
+                SaveSettings();
+            }
+        }
+    }
+
+    static void RunClick(object sender, EventArgs e)
+    {
+        if (running)
+        {
+            StopServer();
+            return;
+        }
+
+        int p;
+        if (!int.TryParse(portField.Value.Trim(), out p) || p < 1 || p > 65535)
+        {
+            MessageBox.Show(form, "Порт должен быть числом от 1 до 65535.", "FlyFile");
+            return;
+        }
+        port = p;
+
+        string dest = folderField.Value.Trim();
+        if (dest.Length == 0)
+        {
+            MessageBox.Show(form, "Укажи папку для сохранения.", "FlyFile");
+            return;
+        }
+
+        string serverExe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FlyFileServer.exe");
+        if (!File.Exists(serverExe))
+        {
+            MessageBox.Show(form, "Рядом с FlyFile.exe должен лежать FlyFileServer.exe.", "FlyFile");
+            return;
+        }
+
+        var psi = new System.Diagnostics.ProcessStartInfo();
+        psi.FileName = serverExe;
+        psi.Arguments = "-port " + p + " -dest \"" + dest + "\"";
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        psi.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
+
+        try
+        {
+            server = System.Diagnostics.Process.Start(psi);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(form, "Не удалось запустить сервер: " + ex.Message, "FlyFile");
+            return;
+        }
+
+        running = true;
+        runButton.Text = "Остановить сервер";
+        folderField.Enabled = false;
+        portField.Enabled = false;
+        browseButton.Enabled = false;
+        statusLabel.Text = "Сервер запущен. Файлы сохраняются в: " + dest;
+        statusDot.ForeColor = ACCENT_LIGHT;
+        qrWait.Visible = false;
+        SaveSettings();
+        refreshTimer.Start();
+        RefreshTick(null, null);
+    }
+
+    static void StopServer()
+    {
+        refreshTimer.Stop();
+        try
+        {
+            if (server != null && !server.HasExited) server.Kill();
+        }
+        catch { }
+        server = null;
+        running = false;
+        runButton.Text = "Запустить сервер";
+        folderField.Enabled = true;
+        portField.Enabled = true;
+        browseButton.Enabled = true;
+        statusLabel.Text = "Сервер остановлен.";
+        statusDot.ForeColor = MUTED;
+        urlLabel.Text = "";
+        lastQrUrl = "";
+        qrWait.Visible = true;
+        if (qrBox.Image != null)
+        {
+            var old = qrBox.Image;
+            qrBox.Image = null;
+            old.Dispose();
+        }
+    }
+
+    static void RefreshTick(object s, EventArgs e)
+    {
+        if (!running || server != null && server.HasExited)
+        {
+            // Сервер сам умер (например, порт занят) — возвращаем окно в исходное состояние.
+            StopServer();
+            statusLabel.Text = "Сервер остановился. Проверь, не занят ли порт.";
+            return;
+        }
+
+        string base_url = "http://127.0.0.1:" + port;
+        try
+        {
+            string info = Fetch(base_url + "/info");
+            // Ответ вида {"url":"http://192.168.1.5:8765","dest":"..."} — вытаскиваем url.
+            string url = ExtractJsonString(info, "url");
+            if (url.Length > 0) urlLabel.Text = url;
+
+            // Перерисовываем QR только если адрес сменился — не качаем картинку зря.
+            if (url.Length > 0 && url != lastQrUrl)
+            {
+                lastQrUrl = url;
+                byte[] qr = FetchBytes(base_url + "/qr");
+                // Копию НЕ удаляем после присваивания — она живёт в PictureBox.
+                using (var ms = new MemoryStream(qr))
+                using (var img = Image.FromStream(ms))
+                {
+                    var copy = new Bitmap(img);
+                    var old = qrBox.Image;
+                    qrBox.Image = copy;
+                    if (old != null) old.Dispose();
+                }
+            }
+        }
+        catch
+        {
+            // Сервер ещё поднимается — просто попробуем в следующий тик.
+        }
+    }
+
+    static string Fetch(string url)
+    {
+        var req = HttpWebRequest.Create(url);
+        req.Timeout = 3000;
+        using (var resp = req.GetResponse())
+        using (var reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+            return reader.ReadToEnd();
+    }
+
+    static byte[] FetchBytes(string url)
+    {
+        var req = HttpWebRequest.Create(url);
+        req.Timeout = 3000;
+        using (var resp = req.GetResponse())
+        using (var stream = resp.GetResponseStream())
+        {
+            var ms = new MemoryStream();
+            stream.CopyTo(ms);
+            return ms.ToArray();
+        }
+    }
+
+    static string ExtractJsonString(string json, string key)
+    {
+        int idx = json.IndexOf("\"" + key + "\":\"");
+        if (idx < 0) return "";
+        int start = idx + key.Length + 4;
+        int end = json.IndexOf("\"", start);
+        if (end < 0) return "";
+        return json.Substring(start, end - start);
+    }
+
+    static void FormClosing(object sender, FormClosingEventArgs e)
+    {
+        SaveSettings();
+        if (running) StopServer(); // закрываем окно — останавливаем сервер
+    }
+}
+
+// Форма с двойной буферизацией — фон и рамка перерисовываются без мерцания.
+class FlyForm : Form
+{
+    public FlyForm()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint
+                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        AutoScaleMode = AutoScaleMode.None; // масштабируем сами (DPI-масштаб в Main)
+    }
+}
+
+// Метка без «прямоугольника» позади текста: фон берём у родителя,
+// а не у системного светло-серого BackColor по умолчанию.
+class TLabel : Label
+{
+    public TLabel() { DoubleBuffered = true; }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        if (Parent != null)
+            using (var brush = new SolidBrush(Parent.BackColor))
+                e.Graphics.FillRectangle(brush, e.ClipRectangle);
+    }
+}
+
+// Кнопка со скруглёнными углами и градиентом.
+class GradientButton : Control
+{
+    public Color GradientFrom = Color.FromArgb(0x25, 0x63, 0xeb);
+    public Color GradientTo = Color.FromArgb(0x3b, 0x82, 0xf6);
+    public int Radius = 12;
+    bool hovered;
+
+    public GradientButton(string text, int x, int y, int w, int h)
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint
+                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Text = text;
+        Location = new Point(x, y);
+        Size = new Size(w, h);
+        Cursor = Cursors.Hand;
+        MouseEnter += (s, e) => { hovered = true; Invalidate(); };
+        MouseLeave += (s, e) => { hovered = false; Invalidate(); };
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var r = new RectangleF(0, 0, Width - 1, Height - 1);
+        using (var path = FlyFileApp.RoundedRect(r, Radius))
+        using (var brush = new LinearGradientBrush(r,
+            hovered ? GradientTo : GradientFrom,
+            hovered ? GradientFrom : GradientTo,
+            LinearGradientMode.ForwardDiagonal))
+            e.Graphics.FillPath(brush, path);
+
+        var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter;
+        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, Color.White, flags);
+    }
+}
+
+// Маленькая кнопка на верхней панели (свернуть/закрыть), тоже скруглённая.
+class GlyphButton : Control
+{
+    public int Radius = 8;
+    bool hovered;
+
+    public GlyphButton(string glyph, int x, int y)
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint
+                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Text = glyph;
+        Location = new Point(x, y);
+        Size = new Size(30, 30);
+        Font = new Font("Segoe UI", FlyFileApp.S(9));
+        MouseEnter += (s, e) => { hovered = true; Invalidate(); };
+        MouseLeave += (s, e) => { hovered = false; Invalidate(); };
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var r = new RectangleF(0, 0, Width - 1, Height - 1);
+        Color bg = hovered ? FlyFileApp.ACCENT_DEEP : FlyFileApp.PANEL;
+        Color fg = hovered ? Color.White : FlyFileApp.MUTED;
+        using (var path = FlyFileApp.RoundedRect(r, Radius))
+        using (var brush = new SolidBrush(bg))
+            e.Graphics.FillPath(brush, path);
+        var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter;
+        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, fg, flags);
+    }
+}
+
+// Поле ввода в тёмно-синей «капсуле» со скруглёнными углами.
+class RoundedField : Control
+{
+    public TextBox Box;
+    public int Radius = 10;
+
+    public RoundedField()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint
+                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Box = new TextBox();
+        Box.BorderStyle = BorderStyle.None;
+        Box.BackColor = Color.FromArgb(0x0e, 0x15, 0x26);
+        Box.ForeColor = Color.FromArgb(0xe6, 0xec, 0xff);
+        Controls.Add(Box);
+    }
+
+    // Значение поля (у Control.Text нет виртуального сеттера — свой интерфейс).
+    public string Value
+    {
+        get { return Box.Text; }
+        set { Box.Text = value; }
+    }
+
+    public new bool Enabled
+    {
+        get { return base.Enabled; }
+        set
+        {
+            base.Enabled = value;
+            Box.Enabled = value;
+        }
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        int pad = FlyFileApp.S(10);
+        Box.Location = new Point(pad, (Height - Box.PreferredHeight) / 2);
+        Box.Size = new Size(Width - pad * 2, Box.PreferredHeight);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var r = new RectangleF(0, 0, Width - 1, Height - 1);
+        using (var path = FlyFileApp.RoundedRect(r, Radius))
+        using (var brush = new SolidBrush(Color.FromArgb(0x0e, 0x15, 0x26)))
+        using (var pen = new Pen(Color.FromArgb(0x2a, 0x3a, 0x66), 1f))
+        {
+            e.Graphics.FillPath(brush, path);
+            e.Graphics.DrawPath(pen, path);
+        }
+    }
+}
+
+// Карточка со скруглёнными углами и тонкой рамкой.
+class CardPanel : Panel
+{
+    public int Radius = 14;
+
+    public CardPanel() { DoubleBuffered = true; }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var r = new RectangleF(0, 0, Width - 1, Height - 1);
+        using (var path = FlyFileApp.RoundedRect(r, Radius))
+        {
+            using (var brush = new SolidBrush(BackColor))
+                e.Graphics.FillPath(brush, path);
+            using (var pen = new Pen(Color.FromArgb(0x2a, 0x3a, 0x66), 1f))
+                e.Graphics.DrawPath(pen, path);
+        }
+    }
+}
+
+// Панель с градиентной заливкой (скруглённая рамка вокруг QR-кода).
+class GradientPanel : Panel
+{
+    public Color GradientFrom = Color.FromArgb(0x1d, 0x4e, 0xd8);
+    public Color GradientTo = Color.FromArgb(0x94, 0x00, 0xd3);
+    public int Radius = 14;
+
+    public GradientPanel() { DoubleBuffered = true; }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var r = new RectangleF(0, 0, Width - 1, Height - 1);
+        using (var path = FlyFileApp.RoundedRect(r, Radius))
+        using (var brush = new LinearGradientBrush(r, GradientFrom, GradientTo, LinearGradientMode.ForwardDiagonal))
+            e.Graphics.FillPath(brush, path);
+    }
+}
+
+// Кнопка-ссылка внизу окна: значок + подпись, открывает страницу в браузере
+// по умолчанию (DonationAlerts, Telegram-канал и т.п.).
+class LinkButton : Control
+{
+    readonly string url;
+    int radius = 10;
+    bool hovered;
+
+    public LinkButton(string text, string url, int x, int y, int w, int h)
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint
+                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        this.url = url;
+        Text = text;
+        Location = new Point(x, y);
+        Size = new Size(w, h);
+        Font = new Font("Segoe UI", FlyFileApp.S(9));
+        Cursor = Cursors.Hand;
+        MouseEnter += (s, e) => { hovered = true; Invalidate(); };
+        MouseLeave += (s, e) => { hovered = false; Invalidate(); };
+        Click += (s, e) => OpenUrl();
+    }
+
+    void OpenUrl()
+    {
+        if (url.Length == 0)
+        {
+            // Ссылку ещё не дали — говорим об этом честно, а не молча падаем.
+            MessageBox.Show(FlyFileApp.form,
+                "Ссылка пока не задана.\nАвтор ещё не прислал её — следи за обновлениями.",
+                "FlyFile");
+            return;
+        }
+        try
+        {
+            // UseShellExecute=true — откроем в браузере/приложении по умолчанию.
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url)
+            {
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(FlyFileApp.form, "Не удалось открыть ссылку: " + ex.Message, "FlyFile");
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var r = new RectangleF(0, 0, Width - 1, Height - 1);
+        Color bg = hovered ? FlyFileApp.ACCENT_DEEP : FlyFileApp.CARD;
+        Color border = hovered ? FlyFileApp.ACCENT_LIGHT : FlyFileApp.BORDER;
+        Color fg = hovered ? Color.White : FlyFileApp.TEXT;
+        using (var path = FlyFileApp.RoundedRect(r, radius))
+        using (var brush = new SolidBrush(bg))
+        using (var pen = new Pen(border, 1f))
+        {
+            e.Graphics.FillPath(brush, path);
+            e.Graphics.DrawPath(pen, path);
+        }
+        var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter;
+        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, fg, flags);
+    }
+}

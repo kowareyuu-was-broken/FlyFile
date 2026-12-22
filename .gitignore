@@ -1,0 +1,8 @@
+# Артефакты сборки
+*.exe
+*.res
+*.part
+
+# Случайный мусор
+*_out.txt
+settings.txt
