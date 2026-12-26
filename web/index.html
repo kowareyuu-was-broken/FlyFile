@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0a1122">
 <title>FlyFile</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Crect x='8' y='8' width='104' height='104' rx='28' fill='%232563eb'/%3E%3Cg stroke='%23fff' stroke-linecap='round' stroke-linejoin='round' fill='none'%3E%3Cline x1='60' y1='26' x2='60' y2='58' stroke-width='10'/%3E%3Cpolyline points='44,56 60,72 76,56' stroke-width='10'/%3E%3Cline x1='32' y1='92' x2='88' y2='92' stroke-width='8'/%3E%3C/g%3E%3C/svg%3E">
 <style>
@@ -119,11 +120,43 @@
   .saved li { display: flex; justify-content: space-between; gap: 10px; padding: 8px 12px;
     background: var(--card); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 6px; font-size: .9rem; }
   .saved .meta { color: var(--muted); white-space: nowrap; font-size: .82rem; }
+  /* Оверлей ввода кода подключения */
+  .pin-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 10;
+    background: rgba(10, 17, 34, .94);
+    display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .pin-overlay[hidden] { display: none; }
+  .pin-card { width: min(92vw, 340px); background: var(--card);
+    border: 1px solid var(--border); border-radius: 18px; padding: 22px 20px;
+    text-align: center; box-shadow: 0 12px 40px rgba(0, 0, 0, .45); }
+  .pin-card h2 { font-size: 1.15rem; font-weight: 700; margin-bottom: 4px; }
+  .pin-card .hint { color: var(--muted); font-size: .88rem; margin-bottom: 14px; }
+  .pin-card input { width: 100%; background: var(--field); color: var(--text);
+    border: 1px solid var(--border); border-radius: 12px; padding: 12px;
+    font-family: inherit; font-size: 1.5rem; letter-spacing: .45em; text-align: center; }
+  .pin-card input:focus { outline: 2px solid var(--purple); outline-offset: 2px; }
+  .pin-card .btn { width: 100%; margin-top: 12px; }
+  .pin-err { color: var(--err); font-size: .85rem; margin-top: 10px; }
+  .pin-err[hidden] { display: none; }
+
+  /* Отменённая загрузка */
+  .item.cancelled { opacity: .55; }
+  .item.cancelled .bar > div { background: var(--muted); }
+  .item.cancelled .status { color: var(--muted); }
+
   footer { margin-top: 28px; color: var(--muted); font-size: .78rem; text-align: center; opacity: .7; }
 </style>
 </head>
 <body>
 <div class="strip"></div>
+<div class="pin-overlay" id="pinOverlay" hidden>
+  <div class="pin-card">
+    <h2>Код подключения</h2>
+    <p class="hint">Введите 4 цифры с экрана компьютера.<br>Если зашли по QR-коду — всё подхватится само.</p>
+    <input id="pinInput" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off">
+    <button class="btn" id="pinGo" type="button">Подключиться</button>
+    <p class="pin-err" id="pinErr" hidden></p>
+  </div>
+</div>
 <div class="wrap">
   <div class="hero">
     <svg viewBox="0 0 120 120" aria-hidden="true">
@@ -165,8 +198,17 @@
   var drop = document.getElementById('drop');
   var input = document.getElementById('input');
   var pick = document.getElementById('pick');
-  var queue = document.getElementById('queue');
+  var queueEl = document.getElementById('queue');
   var savedList = document.getElementById('savedList');
+  var overlay = document.getElementById('pinOverlay');
+  var pinInput = document.getElementById('pinInput');
+  var pinGo = document.getElementById('pinGo');
+  var pinErr = document.getElementById('pinErr');
+
+  var appPin = '';        // '' = код не нужен
+  var uploadQueue = [];   // записи, ожидающие своей очереди
+  var active = null;      // запись, которая загружается сейчас
+  var STALL_MS = 30000;   // нет прогресса столько-миллисекунд → затык
 
   function fmtSize(bytes) {
     if (bytes < 1024) return bytes + ' Б';
@@ -175,6 +217,94 @@
     return (bytes / 1073741824).toFixed(2) + ' ГБ';
   }
 
+  function rememberPin(pin) {
+    try { localStorage.setItem('flyfile-pin', pin); } catch (e) {}
+  }
+  function forgetPin() {
+    try { localStorage.removeItem('flyfile-pin'); } catch (e) {}
+  }
+
+  // ---------- Код подключения ----------
+  function hideOverlay() {
+    overlay.hidden = true;
+    pinErr.hidden = true;
+    pinInput.value = '';
+  }
+  function showOverlay(msg) {
+    overlay.hidden = false;
+    pinErr.textContent = msg || '';
+    pinErr.hidden = !msg;
+    pinInput.value = '';
+    setTimeout(function () { pinInput.focus(); }, 60);
+  }
+
+  // Проверка кода: запрос списка файлов с кодом — 200 значит код верный
+  function checkPin(pin, done) {
+    fetch('/files', { headers: { 'X-Pin': pin } }).then(function (r) {
+      if (r.status === 200) {
+        appPin = pin;
+        rememberPin(pin);
+        hideOverlay();
+        // Убираем код из адресной строки, чтобы он не оставался при пересылке ссылки
+        if (location.search) {
+          try { history.replaceState(null, '', location.pathname); } catch (e) {}
+        }
+        done(true);
+      } else {
+        done(false);
+      }
+    }).catch(function () { done(false); });
+  }
+
+  function startApp() {
+    refreshSaved();
+    // Список сохранённого сам обновляется каждые 5 секунд (например, файлы с компьютера)
+    setInterval(refreshSaved, 5000);
+  }
+
+  function init() {
+    fetch('/info').then(function (r) { return r.json(); }).then(function (info) {
+      if (!info.pinRequired) { appPin = ''; startApp(); return; }
+      var urlPin = null;
+      try { urlPin = new URLSearchParams(location.search).get('pin'); } catch (e) {}
+      var stored = null;
+      try { stored = localStorage.getItem('flyfile-pin'); } catch (e) {}
+      var candidates = [];
+      if (urlPin) candidates.push(urlPin);
+      else if (stored) candidates.push(stored);
+      if (!candidates.length) {
+        showOverlay('Введите код с экрана компьютера');
+        return;
+      }
+      // Сначала пробуем код из QR-ссылки, потом сохранённый
+      (function tryNext(i) {
+        if (i >= candidates.length) {
+          forgetPin();
+          showOverlay('Код неверный или изменился — введите новый');
+          return;
+        }
+        checkPin(candidates[i], function (ok) {
+          if (ok) { startApp(); } else { tryNext(i + 1); }
+        });
+      })(0);
+    }).catch(function () {
+      // Сервер недоступен — показываем страницу как есть, ошибки появятся по делу
+      startApp();
+    });
+  }
+
+  pinGo.addEventListener('click', function () {
+    var pin = (pinInput.value || '').trim();
+    if (!/^\d{4}$/.test(pin)) { showOverlay('Код — 4 цифры'); return; }
+    checkPin(pin, function (ok) {
+      if (ok) { startApp(); } else { showOverlay('Неверный код'); }
+    });
+  });
+  pinInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') pinGo.click();
+  });
+
+  // ---------- Очередь загрузки: по одному файлу за раз ----------
   function addFile(file) {
     var item = document.createElement('div');
     item.className = 'item';
@@ -184,64 +314,181 @@
       '<div class="status">в очереди…</div>';
     item.querySelector('.name').textContent = file.name;
     item.querySelector('.size').textContent = fmtSize(file.size);
-    queue.appendChild(item);
 
-    var fill = item.querySelector('.bar > div');
-    var status = item.querySelector('.status');
-    var retryBtn = null;
+    var entry = {
+      file: file, item: item,
+      xhr: null, watchdog: null,
+      cancelled: false, lastProgress: 0,
+      cancelBtn: null, retryBtn: null
+    };
 
-    function start() {
-      item.classList.remove('done', 'error');
-      fill.style.width = '0%';
-      status.textContent = 'загрузка…';
-      if (retryBtn) { retryBtn.parentNode.removeChild(retryBtn); retryBtn = null; }
+    var cancelBtn = document.createElement('button');
+    cancelBtn.className = 'item-retry';
+    cancelBtn.type = 'button';
+    cancelBtn.textContent = 'отменить';
+    cancelBtn.addEventListener('click', function () { cancelEntry(entry); });
+    item.appendChild(cancelBtn);
+    entry.cancelBtn = cancelBtn;
 
-      var xhr = new XMLHttpRequest();
-      xhr.open('POST', '/upload');
-      var form = new FormData();
-      form.append('file', file);
-
-      xhr.upload.onprogress = function (e) {
-        if (e.lengthComputable) {
-          fill.style.width = Math.round(e.loaded / e.total * 100) + '%';
-          status.textContent = fmtSize(e.loaded) + ' из ' + fmtSize(e.total);
-        }
-      };
-      xhr.onload = function () {
-        if (xhr.status === 200) {
-          var res = JSON.parse(xhr.responseText);
-          item.classList.add('done');
-          fill.style.width = '100%';
-          status.textContent = 'сохранено: ' + res.name;
-          refreshSaved();
-        } else {
-          item.classList.add('error');
-          status.textContent = 'ошибка (код ' + xhr.status + ')';
-          showRetry();
-        }
-      };
-      xhr.onerror = function () {
-        item.classList.add('error');
-        status.textContent = 'соединение потеряно';
-        showRetry();
-      };
-      xhr.send(form);
-    }
-
-    function showRetry() {
-      retryBtn = document.createElement('button');
-      retryBtn.className = 'item-retry';
-      retryBtn.type = 'button';
-      retryBtn.textContent = 'повторить';
-      retryBtn.addEventListener('click', start);
-      item.appendChild(retryBtn);
-    }
-
-    start();
+    queueEl.appendChild(item);
+    uploadQueue.push(entry);
+    pump();
   }
 
+  function pump() {
+    if (active || uploadQueue.length === 0) return;
+    var entry = uploadQueue.shift();
+    if (entry.cancelled) { pump(); return; }
+    startUpload(entry);
+  }
+
+  function startUpload(entry) {
+    active = entry;
+    var item = entry.item;
+    var fill = item.querySelector('.bar > div');
+    var status = item.querySelector('.status');
+    item.classList.remove('done', 'error', 'cancelled');
+    fill.style.width = '0%';
+    status.textContent = 'загрузка…';
+    removeCancelBtn(entry);
+    removeRetryBtn(entry);
+
+    var xhr = new XMLHttpRequest();
+    entry.xhr = xhr;
+    entry.lastProgress = Date.now();
+
+    // Страховка от затыка: если прогресса нет STALL_MS — обрываем и предлагаем повторить
+    var wd = setInterval(function () {
+      if (active !== entry) return;
+      if (Date.now() - entry.lastProgress > STALL_MS) {
+        try { xhr.abort(); } catch (e) {}
+      }
+    }, 2000);
+    entry.watchdog = wd;
+
+    xhr.open('POST', '/upload');
+    if (appPin) xhr.setRequestHeader('X-Pin', appPin);
+    var form = new FormData();
+    form.append('file', entry.file);
+
+    xhr.upload.onprogress = function (e) {
+      entry.lastProgress = Date.now();
+      if (e.lengthComputable) {
+        fill.style.width = Math.round(e.loaded / e.total * 100) + '%';
+        status.textContent = fmtSize(e.loaded) + ' из ' + fmtSize(e.total);
+      }
+    };
+    xhr.onload = function () {
+      finishUpload(entry, wd);
+      // В части браузеров обрыв приходит как onload со статусом 0
+      if (entry.cancelled || xhr.status === 0) { pump(); return; }
+      if (xhr.status === 200) {
+        var res = JSON.parse(xhr.responseText);
+        item.classList.add('done');
+        fill.style.width = '100%';
+        status.textContent = 'сохранено: ' + res.name;
+        refreshSaved();
+      } else if (xhr.status === 401) {
+        // Код больше не подходит (перегенерирован на компьютере) — просим новый
+        appPin = '';
+        forgetPin();
+        item.classList.add('error');
+        status.textContent = 'нужен новый код подключения';
+        showRetry(entry);
+        showOverlay('Код изменился — введите новый');
+      } else {
+        item.classList.add('error');
+        status.textContent = 'ошибка (код ' + xhr.status + ')';
+        showRetry(entry);
+      }
+      pump();
+    };
+    xhr.onerror = function () {
+      finishUpload(entry, wd);
+      item.classList.add('error');
+      status.textContent = 'соединение потеряно';
+      showRetry(entry);
+      pump();
+    };
+    xhr.onabort = function () {
+      finishUpload(entry, wd);
+      if (entry.cancelled) {
+        item.classList.add('cancelled');
+        status.textContent = 'отменено';
+      } else {
+        item.classList.add('error');
+        status.textContent = 'загрузка зависла — попробуйте ещё раз';
+        showRetry(entry);
+      }
+      pump();
+    };
+    xhr.send(form);
+  }
+
+  function finishUpload(entry, wd) {
+    clearInterval(wd);
+    entry.watchdog = null;
+    entry.xhr = null;
+    if (active === entry) active = null;
+  }
+
+  function cancelEntry(entry) {
+    if (entry === active) {
+      entry.cancelled = true;
+      if (entry.xhr) { try { entry.xhr.abort(); } catch (e) {} }
+    } else {
+      var i = uploadQueue.indexOf(entry);
+      if (i >= 0) uploadQueue.splice(i, 1);
+      entry.cancelled = true;
+      entry.item.classList.add('cancelled');
+      entry.item.querySelector('.status').textContent = 'отменено';
+      removeCancelBtn(entry);
+    }
+  }
+
+  function removeCancelBtn(entry) {
+    if (entry.cancelBtn && entry.cancelBtn.parentNode) {
+      entry.cancelBtn.parentNode.removeChild(entry.cancelBtn);
+      entry.cancelBtn = null;
+    }
+  }
+  function removeRetryBtn(entry) {
+    if (entry.retryBtn && entry.retryBtn.parentNode) {
+      entry.retryBtn.parentNode.removeChild(entry.retryBtn);
+      entry.retryBtn = null;
+    }
+  }
+
+  function showRetry(entry) {
+    if (entry.retryBtn) return;
+    var btn = document.createElement('button');
+    btn.className = 'item-retry';
+    btn.type = 'button';
+    btn.textContent = 'повторить';
+    btn.addEventListener('click', function () {
+      entry.item.classList.remove('error');
+      removeRetryBtn(entry);
+      uploadQueue.unshift(entry);
+      pump();
+    });
+    entry.item.appendChild(btn);
+    entry.retryBtn = btn;
+  }
+
+  // ---------- Сохранённое + скачивание на телефон ----------
   function refreshSaved() {
-    fetch('/files').then(function (r) { return r.json(); }).then(function (files) {
+    var headers = appPin ? { 'X-Pin': appPin } : {};
+    fetch('/files', { headers: headers }).then(function (r) {
+      if (r.status === 401) {
+        // Код больше не подходит — просим новый
+        appPin = '';
+        forgetPin();
+        showOverlay('Код изменился — введите новый');
+        return null;
+      }
+      return r.json();
+    }).then(function (files) {
+      if (!files) return;
       savedList.innerHTML = '';
       if (!files.length) {
         savedList.innerHTML = '<li class="meta">папка пуста</li>';
@@ -254,13 +501,30 @@
         var meta = document.createElement('span');
         meta.className = 'meta';
         meta.textContent = fmtSize(f.size) + ' · ' + f.time;
+        var dl = document.createElement('button');
+        dl.className = 'mini';
+        dl.type = 'button';
+        dl.textContent = '⬇ скачать';
+        dl.addEventListener('click', function () { downloadFile(f.name); });
         li.appendChild(name);
         li.appendChild(meta);
+        li.appendChild(dl);
         savedList.appendChild(li);
       });
     }).catch(function () {
       savedList.innerHTML = '<li class="meta">не удалось получить список</li>';
     });
+  }
+
+  // Навигация не умеет нести заголовки, поэтому код передаём в URL (?pin=)
+  function downloadFile(name) {
+    var q = '/download?name=' + encodeURIComponent(name);
+    if (appPin) q += '&pin=' + encodeURIComponent(appPin);
+    var a = document.createElement('a');
+    a.href = q;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
   }
 
   pick.addEventListener('click', function () { input.click(); });
@@ -291,9 +555,7 @@
   });
 
   document.getElementById('refreshSavedBtn').addEventListener('click', refreshSaved);
-  refreshSaved();
-  // Список сохранённого сам обновляется каждые 5 секунд (например, файлы с телефона)
-  setInterval(refreshSaved, 5000);
+  init();
 })();
 </script>
 </body>

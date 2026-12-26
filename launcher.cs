@@ -15,6 +15,8 @@ using System.Net;
 using System.Text;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.Win32;
 
 class FlyFileApp
 {
@@ -60,9 +62,10 @@ class FlyFileApp
     static GradientButton runButton, browseButton;
     static GlyphButton minButton, closeButton;
     static Label statusLabel, urlLabel, hintLabel, statusDot;
-    static Label qrWait;
+    static Label qrWait, pinLabel;
+    static DarkCheck pinCheckBox, autostartCheckBox;
     static PictureBox qrBox;
-    static Timer refreshTimer, flashTimer;
+    static System.Windows.Forms.Timer refreshTimer, flashTimer;
 
     // Сервер
     static bool running;
@@ -72,15 +75,42 @@ class FlyFileApp
     static string folder = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "FlyFile");
 
+    // Настройки-переключатели и код подключения
+    static bool pinEnabled;
+    static bool autostartEnabled;
+    static string appPin = "";
+
+    // Защита от двух копий окна и от наложения опросов
+    static Mutex instanceMutex;
+    static volatile bool refreshInFlight;
+
     static void Main()
     {
         // Реальный DPI системы (125% => 1.25). На старых Windows функции нет — тогда 1.
         try { Scale = GetDpiForSystem() / 96f; }
         catch { Scale = 1f; }
 
+        ReadSettings();
+
+        // Тихий режим автозапуска: сервер в фон, без окна и без интерфейса.
+        foreach (string arg in Environment.GetCommandLineArgs())
+            if (arg == "--autostart")
+            {
+                StartServerSilent();
+                return;
+            }
+
+        // Одна копия окна: вторая не запускается (иначе два сервера за один порт).
+        bool gotMutex;
+        instanceMutex = new Mutex(true, "FlyFile.SingleInstance", out gotMutex);
+        if (!gotMutex)
+        {
+            MessageBox.Show("FlyFile уже запущен — посмотри на панели задач.", "FlyFile");
+            return;
+        }
+
         Application.EnableVisualStyles();
         BuildUi();
-        LoadSettings();
         Application.Run(form);
     }
 
@@ -89,7 +119,7 @@ class FlyFileApp
         form = new FlyForm();
         form.Text = "FlyFile";
         form.FormBorderStyle = FormBorderStyle.None; // системную рамку заменяем своей панелью
-        form.ClientSize = new Size(S(460), S(686));
+        form.ClientSize = new Size(S(460), S(746)); // выше: в карточке теперь 4 настройки
         form.StartPosition = FormStartPosition.CenterScreen;
         form.BackColor = BG;
 
@@ -163,10 +193,10 @@ class FlyFileApp
         barTitle.MouseDown += drag;
         barStatus.MouseDown += drag;
 
-        // — Карточка настроек: папка + порт (выровнены по одному левому краю)
+        // — Карточка настроек: папка, порт, код подключения, автозапуск
         var card = new CardPanel();
         card.Location = new Point(S(16), S(66));
-        card.Size = new Size(S(428), S(140));
+        card.Size = new Size(S(428), S(200));
         card.BackColor = CARD;
         form.Controls.Add(card);
 
@@ -182,6 +212,7 @@ class FlyFileApp
         folderField.Location = new Point(S(14), S(32));
         folderField.Size = new Size(S(316), S(32));
         folderField.Font = F(9, FontStyle.Regular);
+        folderField.Value = folder;
         card.Controls.Add(folderField);
 
         browseButton = new GradientButton("Обзор…", S(334), S(32), S(80), S(32));
@@ -193,27 +224,54 @@ class FlyFileApp
         lblPort.Text = "Порт";
         lblPort.Font = F(9, FontStyle.Regular);
         lblPort.ForeColor = MUTED;
-        lblPort.Location = new Point(S(14), S(78));
+        lblPort.Location = new Point(S(14), S(74));
         lblPort.AutoSize = true;
         card.Controls.Add(lblPort);
 
         portField = new RoundedField();
-        portField.Location = new Point(S(14), S(98));
+        portField.Location = new Point(S(14), S(94));
         portField.Size = new Size(S(140), S(32));
         portField.Font = F(9, FontStyle.Regular);
+        portField.Value = port.ToString();
         card.Controls.Add(portField);
-        portField.Value = "8765";
 
         var lblPortHint = new TLabel();
         lblPortHint.Text = "· с этого порта телефон будет скачивать файлы";
         lblPortHint.Font = F(9, FontStyle.Regular);
         lblPortHint.ForeColor = MUTED;
-        lblPortHint.Location = new Point(S(162), S(102));
+        lblPortHint.Location = new Point(S(162), S(98));
         lblPortHint.AutoSize = true;
         card.Controls.Add(lblPortHint);
 
+        // — Код подключения: телефон вводит его при первом заходе на страницу.
+        // В QR-код он уже встроен, так что сканер подхватит его сам.
+        if (pinEnabled && appPin.Length == 0) appPin = GeneratePin();
+        pinCheckBox = new DarkCheck();
+        pinCheckBox.Text = "Код подключения";
+        pinCheckBox.Location = new Point(S(14), S(138));
+        pinCheckBox.Checked = pinEnabled;
+        pinCheckBox.CheckedChanged += PinToggle;
+        card.Controls.Add(pinCheckBox);
+
+        pinLabel = new TLabel();
+        pinLabel.Font = F(9, FontStyle.Regular);
+        pinLabel.ForeColor = ACCENT_LIGHT;
+        pinLabel.Location = new Point(S(140), S(140));
+        pinLabel.Size = new Size(S(274), S(20));
+        pinLabel.Text = pinEnabled ? PinLabelText() : "";
+        pinLabel.Visible = pinEnabled;
+        card.Controls.Add(pinLabel);
+
+        // — Автозапуск: сервер стартует вместе с Windows, без окна.
+        autostartCheckBox = new DarkCheck();
+        autostartCheckBox.Text = "Автозапуск при входе в Windows";
+        autostartCheckBox.Location = new Point(S(14), S(170));
+        autostartCheckBox.Checked = autostartEnabled;
+        autostartCheckBox.CheckedChanged += AutostartToggle;
+        card.Controls.Add(autostartCheckBox);
+
         // — Запуск
-        runButton = new GradientButton("Запустить сервер", S(16), S(218), S(428), S(48));
+        runButton = new GradientButton("Запустить сервер", S(16), S(278), S(428), S(48));
         runButton.Font = F(11, FontStyle.Bold);
         runButton.Click += RunClick;
         form.Controls.Add(runButton);
@@ -223,21 +281,21 @@ class FlyFileApp
         statusDot.Text = "●";
         statusDot.Font = F(9, FontStyle.Regular);
         statusDot.ForeColor = MUTED;
-        statusDot.Location = new Point(S(16), S(278));
+        statusDot.Location = new Point(S(16), S(338));
         statusDot.AutoSize = true;
         form.Controls.Add(statusDot);
 
         statusLabel = new TLabel();
         statusLabel.Font = F(9, FontStyle.Regular);
         statusLabel.ForeColor = MUTED;
-        statusLabel.Location = new Point(S(32), S(274));
+        statusLabel.Location = new Point(S(32), S(334));
         statusLabel.Size = new Size(S(412), S(44));
         statusLabel.Text = "Сервер не запущен.";
         form.Controls.Add(statusLabel);
 
         // — QR-код в рамке с градиентом
         var qrFrame = new GradientPanel();
-        qrFrame.Location = new Point(S(114), S(324));
+        qrFrame.Location = new Point(S(114), S(384));
         qrFrame.Size = new Size(S(232), S(232));
         qrFrame.GradientFrom = ACCENT_DEEP;
         qrFrame.GradientTo = PURPLE;
@@ -264,7 +322,7 @@ class FlyFileApp
         urlLabel = new TLabel();
         urlLabel.Font = F(9, FontStyle.Bold);
         urlLabel.ForeColor = TEXT;
-        urlLabel.Location = new Point(S(16), S(562));
+        urlLabel.Location = new Point(S(16), S(622));
         urlLabel.Size = new Size(S(428), S(26));
         urlLabel.TextAlign = ContentAlignment.MiddleCenter;
         urlLabel.Text = "";
@@ -279,7 +337,7 @@ class FlyFileApp
             urlLabel.ForeColor = ACCENT_LIGHT;
             if (flashTimer == null)
             {
-                flashTimer = new Timer();
+                flashTimer = new System.Windows.Forms.Timer();
                 flashTimer.Tick += (t2, t3) => { flashTimer.Stop(); urlLabel.ForeColor = TEXT; };
             }
             flashTimer.Interval = 900;
@@ -291,19 +349,19 @@ class FlyFileApp
         hintLabel = new TLabel();
         hintLabel.Font = F(9, FontStyle.Regular);
         hintLabel.ForeColor = MUTED;
-        hintLabel.Location = new Point(S(16), S(590));
+        hintLabel.Location = new Point(S(16), S(650));
         hintLabel.Size = new Size(S(428), S(44)); // в две строки, чтобы текст не обрезался
         hintLabel.TextAlign = ContentAlignment.MiddleCenter;
         hintLabel.Text = "Наведи камеру телефона на QR-код — страница откроется сама.\nКлик по ссылке копирует её.";
         form.Controls.Add(hintLabel);
 
         // — Ссылки внизу окна: поддержать автора и телеграм-канал
-        var donateButton = new LinkButton("♥  Поддержать автора", DonateUrl, S(16), S(644), S(190), S(32));
+        var donateButton = new LinkButton("♥  Поддержать автора", DonateUrl, S(16), S(704), S(190), S(32));
         form.Controls.Add(donateButton);
-        var tgButton = new LinkButton("✈  Telegram", TelegramUrl, S(254), S(644), S(190), S(32));
+        var tgButton = new LinkButton("✈  Telegram", TelegramUrl, S(254), S(704), S(190), S(32));
         form.Controls.Add(tgButton);
 
-        refreshTimer = new Timer();
+        refreshTimer = new System.Windows.Forms.Timer();
         refreshTimer.Interval = 2000;
         refreshTimer.Tick += RefreshTick;
 
@@ -359,33 +417,110 @@ class FlyFileApp
         return path;
     }
 
-    static void LoadSettings()
+    // Читаем настройки в переменные (вызывается ДО построения окна,
+    // чтобы тихий автозапуск тоже знал папку, порт и код).
+    static void ReadSettings()
     {
         try
         {
             if (File.Exists(SettingsPath))
             {
                 string[] lines = File.ReadAllLines(SettingsPath);
+                if (lines.Length >= 1 && lines[0].Trim().Length > 0) folder = lines[0].Trim();
                 if (lines.Length >= 2)
                 {
-                    folder = lines[0];
                     int p;
-                    if (int.TryParse(lines[1], out p) && p > 0 && p <= 65535) port = p;
+                    if (int.TryParse(lines[1].Trim(), out p) && p > 0 && p <= 65535) port = p;
                 }
+                if (lines.Length >= 3)
+                {
+                    bool b;
+                    if (bool.TryParse(lines[2].Trim(), out b)) pinEnabled = b;
+                }
+                if (lines.Length >= 4)
+                {
+                    bool b;
+                    if (bool.TryParse(lines[3].Trim(), out b)) autostartEnabled = b;
+                }
+                if (lines.Length >= 5) appPin = lines[4].Trim();
             }
         }
         catch { }
-        folderField.Value = folder;
-        portField.Value = port.ToString();
     }
 
+    // Формат: папка / порт / код вкл / автозапуск вкл / сам код.
     static void SaveSettings()
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath));
-            File.WriteAllLines(SettingsPath, new[] { folderField.Value.Trim(), portField.Value.Trim() });
+            File.WriteAllLines(SettingsPath, new[]
+            {
+                folderField.Value.Trim(),
+                portField.Value.Trim(),
+                pinEnabled.ToString(),
+                autostartEnabled.ToString(),
+                appPin
+            });
         }
+        catch { }
+    }
+
+    static string GeneratePin()
+    {
+        return new Random().Next(1000, 10000).ToString();
+    }
+
+    static string PinLabelText()
+    {
+        return "Код: " + appPin + " · введи его на телефоне";
+    }
+
+    // Включаем/выключаем код подключения.
+    static void PinToggle(object sender, EventArgs e)
+    {
+        pinEnabled = pinCheckBox.Checked;
+        if (pinEnabled && appPin.Length == 0) appPin = GeneratePin();
+        pinLabel.Text = pinEnabled ? PinLabelText() : "";
+        pinLabel.Visible = pinEnabled;
+        SaveSettings();
+    }
+
+    // Автозапуск: прописка (или снятие прописки) в автозагрузке Windows.
+    // При входе в систему запускается FlyFile.exe --autostart — сервер стартует
+    // в фоне, без окна.
+    static void AutostartToggle(object sender, EventArgs e)
+    {
+        autostartEnabled = autostartCheckBox.Checked;
+        try
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Run", true))
+            {
+                if (autostartEnabled)
+                    key.SetValue("FlyFile", "\"" + Application.ExecutablePath + "\" --autostart");
+                else
+                    key.DeleteValue("FlyFile", false);
+            }
+        }
+        catch { }
+        SaveSettings();
+    }
+
+    // Тихий запуск сервера без окна — для режима --autostart.
+    static void StartServerSilent()
+    {
+        string serverExe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FlyFileServer.exe");
+        if (!File.Exists(serverExe)) return;
+        if (pinEnabled && appPin.Length == 0) appPin = GeneratePin();
+
+        var psi = new System.Diagnostics.ProcessStartInfo();
+        psi.FileName = serverExe;
+        psi.Arguments = "-port " + port + " -dest \"" + folder + "\"";
+        if (pinEnabled) psi.Arguments += " -pin " + appPin;
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        try { System.Diagnostics.Process.Start(psi); }
         catch { }
     }
 
@@ -432,9 +567,12 @@ class FlyFileApp
             return;
         }
 
+        if (pinEnabled && appPin.Length == 0) appPin = GeneratePin();
+
         var psi = new System.Diagnostics.ProcessStartInfo();
         psi.FileName = serverExe;
         psi.Arguments = "-port " + p + " -dest \"" + dest + "\"";
+        if (pinEnabled) psi.Arguments += " -pin " + appPin;
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
         psi.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
@@ -454,7 +592,9 @@ class FlyFileApp
         folderField.Enabled = false;
         portField.Enabled = false;
         browseButton.Enabled = false;
-        statusLabel.Text = "Сервер запущен. Файлы сохраняются в: " + dest;
+        statusLabel.Text = pinEnabled
+            ? "Сервер запущен. Код: " + appPin + " · папка: " + dest
+            : "Сервер запущен. Файлы сохраняются в: " + dest;
         statusDot.ForeColor = ACCENT_LIGHT;
         qrWait.Visible = false;
         SaveSettings();
@@ -489,6 +629,9 @@ class FlyFileApp
         }
     }
 
+    // Опрос сервера вынесен в фоновый поток: сетевые задержки (или мёртвый
+    // сервер с таймаутом 3 с) больше не подтормаживают окно. Результаты
+    // возвращаются в поток окна через BeginInvoke.
     static void RefreshTick(object s, EventArgs e)
     {
         if (!running || server != null && server.HasExited)
@@ -498,35 +641,58 @@ class FlyFileApp
             statusLabel.Text = "Сервер остановился. Проверь, не занят ли порт.";
             return;
         }
+        if (refreshInFlight) return; // предыдущий опрос ещё идёт — пропускаем тик
+        refreshInFlight = true;
 
-        string base_url = "http://127.0.0.1:" + port;
-        try
+        int myPort = port;
+        string base_url = "http://127.0.0.1:" + myPort;
+        var worker = new Thread(() =>
         {
-            string info = Fetch(base_url + "/info");
-            // Ответ вида {"url":"http://192.168.1.5:8765","dest":"..."} — вытаскиваем url.
-            string url = ExtractJsonString(info, "url");
-            if (url.Length > 0) urlLabel.Text = url;
-
-            // Перерисовываем QR только если адрес сменился — не качаем картинку зря.
-            if (url.Length > 0 && url != lastQrUrl)
+            try
             {
-                lastQrUrl = url;
-                byte[] qr = FetchBytes(base_url + "/qr");
-                // Копию НЕ удаляем после присваивания — она живёт в PictureBox.
-                using (var ms = new MemoryStream(qr))
-                using (var img = Image.FromStream(ms))
+                string info = Fetch(base_url + "/info");
+                // Ответ вида {"url":"http://192.168.1.5:8765","dest":"..."} — вытаскиваем url.
+                string url = ExtractJsonString(info, "url");
+                if (url.Length == 0) return;
+
+                // QR перерисовываем только если адрес сменился — не качаем картинку зря.
+                byte[] qr = null;
+                if (url != lastQrUrl) qr = FetchBytes(base_url + "/qr");
+
+                try
                 {
-                    var copy = new Bitmap(img);
-                    var old = qrBox.Image;
-                    qrBox.Image = copy;
-                    if (old != null) old.Dispose();
+                    form.BeginInvoke(new Action(() =>
+                    {
+                        if (!running) return; // окно успело закрыться/остановить сервер
+                        urlLabel.Text = url;
+                        if (qr != null)
+                        {
+                            lastQrUrl = url;
+                            // Копию НЕ удаляем после присваивания — она живёт в PictureBox.
+                            using (var ms = new MemoryStream(qr))
+                            using (var img = Image.FromStream(ms))
+                            {
+                                var copy = new Bitmap(img);
+                                var old = qrBox.Image;
+                                qrBox.Image = copy;
+                                if (old != null) old.Dispose();
+                            }
+                        }
+                    }));
                 }
+                catch { }
             }
-        }
-        catch
-        {
-            // Сервер ещё поднимается — просто попробуем в следующий тик.
-        }
+            catch
+            {
+                // Сервер ещё поднимается — просто попробуем в следующий тик.
+            }
+            finally
+            {
+                refreshInFlight = false;
+            }
+        });
+        worker.IsBackground = true;
+        worker.Start();
     }
 
     static string Fetch(string url)
@@ -658,6 +824,65 @@ class GlyphButton : Control
             e.Graphics.FillPath(brush, path);
         var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter;
         TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, fg, flags);
+    }
+}
+
+// Чекбокс в тёмной палитре: рисуем сами, системный вид не подходит.
+class DarkCheck : Control
+{
+    public bool Checked;
+    bool hovered;
+
+    public DarkCheck()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint
+                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Font = new Font("Segoe UI", FlyFileApp.S(9));
+        Height = 22;
+        Cursor = Cursors.Hand;
+        MouseEnter += (s, e) => { hovered = true; Invalidate(); };
+        MouseLeave += (s, e) => { hovered = false; Invalidate(); };
+    }
+
+    public event EventHandler CheckedChanged;
+
+    void Toggle()
+    {
+        Checked = !Checked;
+        Invalidate();
+        if (CheckedChanged != null) CheckedChanged(this, EventArgs.Empty);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button == MouseButtons.Left) Toggle();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var box = new RectangleF(0, 2, 16, 16);
+        using (var path = FlyFileApp.RoundedRect(box, 5))
+        using (var brush = new SolidBrush(Checked ? FlyFileApp.ACCENT_DEEP : FlyFileApp.FIELD))
+        using (var pen = new Pen(Checked ? FlyFileApp.ACCENT_LIGHT : FlyFileApp.BORDER, 1f))
+        {
+            e.Graphics.FillPath(brush, path);
+            e.Graphics.DrawPath(pen, path);
+        }
+        if (Checked)
+        {
+            using (var pen = new Pen(Color.White, 2f))
+            {
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                e.Graphics.DrawLine(pen, 4, 10, 7, 13);
+                e.Graphics.DrawLine(pen, 7, 13, 12, 7);
+            }
+        }
+        Color fg = hovered ? Color.White : FlyFileApp.TEXT;
+        var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
+        TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(22, 0, Width - 22, Height), fg, flags);
     }
 }
 
