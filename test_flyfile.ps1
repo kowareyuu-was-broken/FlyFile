@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$exe = "C:\Users\Kowareyuu\Documents\Strata\Workspace\FlyFile\FlyFileServer.exe"
+$exe = Join-Path $PSScriptRoot "FlyFileServer.exe"   # сервер должен быть собран рядом со скриптом
 $work = "$env:TEMP\FlyFileTests"
 
 function Reset-Dir($d) {

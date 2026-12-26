@@ -1,11 +1,11 @@
-// FlyFile — мини-сервер для приёма файлов с телефона по локальной сети (Wi-Fi).
+// FlyFile — мини-сервер для обмена файлами между телефоном и ПК по локальной сети (Wi-Fi).
 //
 // Запуск:
 //   FlyFileServer.exe                    // порт 8765, папка ~\Documents\FlyFile
 //   FlyFileServer.exe -port 9000 -dest D:\drops
-//   FlyFileServer.exe -pin 4821          //require код подключения (4 цифры)
+//   FlyFileServer.exe -pin 4821          // требует код подключения (4 цифры)
 //
-// Телефон открывает http://<IP-ПК>:8765 в браузере и загружает файлы.
+// Телефон открывает http://<IP-ПК>:8765 в браузере: загружает файлы и забирает сохранённые.
 package main
 
 import (
@@ -169,12 +169,6 @@ func refreshURL() string {
 	if len(urls) > 0 {
 		primaryURL = urls[0] // обновляем только когда адрес реально найден
 	}
-	return primaryURL
-}
-
-func currentURL() string {
-	urlMu.Lock()
-	defer urlMu.Unlock()
 	return primaryURL
 }
 

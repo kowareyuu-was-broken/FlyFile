@@ -1,0 +1,7 @@
+# В репозитории храним LF, при чекауте на Windows — CRLF.
+* text=auto
+
+*.ico binary
+*.png binary
+*.res binary
+*.exe binary

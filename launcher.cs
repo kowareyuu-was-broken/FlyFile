@@ -111,6 +111,7 @@ class FlyFileApp
 
         Application.EnableVisualStyles();
         BuildUi();
+        TryAdoptRunningServer(); // сервер уже работает (автозапуск) — подключаемся к нему
         Application.Run(form);
     }
 
@@ -166,7 +167,7 @@ class FlyFileApp
         titleBar.Controls.Add(barTitle);
 
         var barStatus = new TLabel();
-        barStatus.Text = "· приём файлов с телефона";
+        barStatus.Text = "· обмен файлами с телефоном";
         barStatus.Font = F(9, FontStyle.Regular);
         barStatus.ForeColor = MUTED;
         barStatus.Location = new Point(S(128), S(17));
@@ -236,7 +237,7 @@ class FlyFileApp
         card.Controls.Add(portField);
 
         var lblPortHint = new TLabel();
-        lblPortHint.Text = "· с этого порта телефон будет скачивать файлы";
+        lblPortHint.Text = "· телефон подключается по этому порту";
         lblPortHint.Font = F(9, FontStyle.Regular);
         lblPortHint.ForeColor = MUTED;
         lblPortHint.Location = new Point(S(162), S(98));
@@ -297,9 +298,7 @@ class FlyFileApp
         var qrFrame = new GradientPanel();
         qrFrame.Location = new Point(S(114), S(384));
         qrFrame.Size = new Size(S(232), S(232));
-        qrFrame.GradientFrom = ACCENT_DEEP;
-        qrFrame.GradientTo = PURPLE;
-        qrFrame.BackColor = PANEL; // фон для вложенных меток (саму панель рисует градиент)
+        qrFrame.BackColor = PANEL; // градиент теперь по умолчанию у GradientPanel // фон для вложенных меток (саму панель рисует градиент)
         form.Controls.Add(qrFrame);
 
         qrBox = new PictureBox();
@@ -358,7 +357,7 @@ class FlyFileApp
         // — Ссылки внизу окна: поддержать автора и телеграм-канал
         var donateButton = new LinkButton("♥  Поддержать автора", DonateUrl, S(16), S(704), S(190), S(32));
         form.Controls.Add(donateButton);
-        var tgButton = new LinkButton("✈  Telegram", TelegramUrl, S(254), S(704), S(190), S(32));
+        var tgButton = new LinkButton("Telegram", TelegramUrl, BuildTelegramIcon(), S(254), S(704), S(190), S(32));
         form.Controls.Add(tgButton);
 
         refreshTimer = new System.Windows.Forms.Timer();
@@ -379,7 +378,7 @@ class FlyFileApp
 
             var badge = new RectangleF(8 * s, 8 * s, 104 * s, 104 * s);
             using (var brush = new LinearGradientBrush(badge,
-                Color.FromArgb(0x1d, 0x4e, 0xd8), Color.FromArgb(0x3b, 0x82, 0xf6),
+                FlyFileApp.ACCENT_DEEP, FlyFileApp.ACCENT_LIGHT,
                 LinearGradientMode.ForwardDiagonal))
             using (var path = RoundedRect(badge, 28 * s))
                 g.FillPath(brush, path);
@@ -403,6 +402,24 @@ class FlyFileApp
             }
         }
         return bmp;
+    }
+
+    // Логотип Telegram для кнопки: синий круг + белый самолётик.
+    // PNG собран заранее из официального SVG-пути (simple-icons) и вшит
+    // base64-строкой — окно остаётся одним файлом без внешних ресурсов.
+    static readonly string TelegramIconPng =
+        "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";
+
+    static Bitmap BuildTelegramIcon()
+    {
+        using (var ms = new MemoryStream(Convert.FromBase64String(TelegramIconPng)))
+        using (var img = Image.FromStream(ms))
+        {
+            var bmp = new Bitmap(img.Width, img.Height, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(bmp))
+                g.DrawImage(img, 0, 0, img.Width, img.Height);
+            return bmp;
+        }
     }
 
     internal static GraphicsPath RoundedRect(RectangleF r, float radius)
@@ -466,9 +483,13 @@ class FlyFileApp
         catch { }
     }
 
+    // Один Random на всё приложение: на старом .NET два new Random() подряд
+    // получают одинаковое зерно (по времени) и могли бы выдать один и тот же код.
+    static readonly Random Rnd = new Random();
+
     static string GeneratePin()
     {
-        return new Random().Next(1000, 10000).ToString();
+        return Rnd.Next(1000, 10000).ToString();
     }
 
     static string PinLabelText()
@@ -629,6 +650,31 @@ class FlyFileApp
         }
     }
 
+    // Если сервер уже работает на этом порту (автозапуск, перезапуск после краша) —
+    // подключаемся к нему вместо запуска второго на том же порту: покажем
+    // адрес и QR-код, кнопка «Остановить» будет останавливать именно его.
+    static void TryAdoptRunningServer()
+    {
+        try
+        {
+            string info = Fetch("http://127.0.0.1:" + port + "/info", 800);
+            if (info.Length == 0) return;
+            var procs = System.Diagnostics.Process.GetProcessesByName("FlyFileServer");
+            if (procs.Length > 0) server = procs[0]; // хендл, чтобы кнопка «Остановить» сработала
+            running = true;
+            runButton.Text = "Остановить сервер";
+            folderField.Enabled = false;
+            portField.Enabled = false;
+            browseButton.Enabled = false;
+            statusDot.ForeColor = ACCENT_LIGHT;
+            statusLabel.Text = "Сервер уже работал — подключились к нему.";
+            qrWait.Visible = false;
+            refreshTimer.Start();
+            RefreshTick(null, null);
+        }
+        catch { }
+    }
+
     // Опрос сервера вынесен в фоновый поток: сетевые задержки (или мёртвый
     // сервер с таймаутом 3 с) больше не подтормаживают окно. Результаты
     // возвращаются в поток окна через BeginInvoke.
@@ -695,10 +741,10 @@ class FlyFileApp
         worker.Start();
     }
 
-    static string Fetch(string url)
+    static string Fetch(string url, int timeoutMs = 3000)
     {
         var req = HttpWebRequest.Create(url);
-        req.Timeout = 3000;
+        req.Timeout = timeoutMs;
         using (var resp = req.GetResponse())
         using (var reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
             return reader.ReadToEnd();
@@ -762,8 +808,8 @@ class TLabel : Label
 // Кнопка со скруглёнными углами и градиентом.
 class GradientButton : Control
 {
-    public Color GradientFrom = Color.FromArgb(0x25, 0x63, 0xeb);
-    public Color GradientTo = Color.FromArgb(0x3b, 0x82, 0xf6);
+    public Color GradientFrom = FlyFileApp.ACCENT;
+    public Color GradientTo = FlyFileApp.ACCENT_LIGHT;
     public int Radius = 12;
     bool hovered;
 
@@ -838,7 +884,7 @@ class DarkCheck : Control
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint
                 | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         Font = new Font("Segoe UI", FlyFileApp.S(9));
-        Height = 22;
+        Height = FlyFileApp.S(22);
         Cursor = Cursors.Hand;
         MouseEnter += (s, e) => { hovered = true; Invalidate(); };
         MouseLeave += (s, e) => { hovered = false; Invalidate(); };
@@ -862,27 +908,29 @@ class DarkCheck : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        var box = new RectangleF(0, 2, 16, 16);
-        using (var path = FlyFileApp.RoundedRect(box, 5))
+        float s = FlyFileApp.Scale; // квадратик, галочка и отступ растут вместе с DPI
+        var box = new RectangleF(0, 2 * s, 16 * s, 16 * s);
+        using (var path = FlyFileApp.RoundedRect(box, 5 * s))
         using (var brush = new SolidBrush(Checked ? FlyFileApp.ACCENT_DEEP : FlyFileApp.FIELD))
-        using (var pen = new Pen(Checked ? FlyFileApp.ACCENT_LIGHT : FlyFileApp.BORDER, 1f))
+        using (var pen = new Pen(Checked ? FlyFileApp.ACCENT_LIGHT : FlyFileApp.BORDER, s))
         {
             e.Graphics.FillPath(brush, path);
             e.Graphics.DrawPath(pen, path);
         }
         if (Checked)
         {
-            using (var pen = new Pen(Color.White, 2f))
+            using (var pen = new Pen(Color.White, 2 * s))
             {
                 pen.StartCap = LineCap.Round;
                 pen.EndCap = LineCap.Round;
-                e.Graphics.DrawLine(pen, 4, 10, 7, 13);
-                e.Graphics.DrawLine(pen, 7, 13, 12, 7);
+                e.Graphics.DrawLine(pen, 4 * s, 10 * s, 7 * s, 13 * s);
+                e.Graphics.DrawLine(pen, 7 * s, 13 * s, 12 * s, 7 * s);
             }
         }
         Color fg = hovered ? Color.White : FlyFileApp.TEXT;
         var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
-        TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(22, 0, Width - 22, Height), fg, flags);
+        int pad = FlyFileApp.S(22);
+        TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(pad, 0, Width - pad, Height), fg, flags);
     }
 }
 
@@ -898,8 +946,8 @@ class RoundedField : Control
                 | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         Box = new TextBox();
         Box.BorderStyle = BorderStyle.None;
-        Box.BackColor = Color.FromArgb(0x0e, 0x15, 0x26);
-        Box.ForeColor = Color.FromArgb(0xe6, 0xec, 0xff);
+        Box.BackColor = FlyFileApp.FIELD;
+        Box.ForeColor = FlyFileApp.TEXT;
         Controls.Add(Box);
     }
 
@@ -933,8 +981,8 @@ class RoundedField : Control
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         var r = new RectangleF(0, 0, Width - 1, Height - 1);
         using (var path = FlyFileApp.RoundedRect(r, Radius))
-        using (var brush = new SolidBrush(Color.FromArgb(0x0e, 0x15, 0x26)))
-        using (var pen = new Pen(Color.FromArgb(0x2a, 0x3a, 0x66), 1f))
+        using (var brush = new SolidBrush(FlyFileApp.FIELD))
+        using (var pen = new Pen(FlyFileApp.BORDER, 1f))
         {
             e.Graphics.FillPath(brush, path);
             e.Graphics.DrawPath(pen, path);
@@ -957,7 +1005,7 @@ class CardPanel : Panel
         {
             using (var brush = new SolidBrush(BackColor))
                 e.Graphics.FillPath(brush, path);
-            using (var pen = new Pen(Color.FromArgb(0x2a, 0x3a, 0x66), 1f))
+            using (var pen = new Pen(FlyFileApp.BORDER, 1f))
                 e.Graphics.DrawPath(pen, path);
         }
     }
@@ -966,8 +1014,8 @@ class CardPanel : Panel
 // Панель с градиентной заливкой (скруглённая рамка вокруг QR-кода).
 class GradientPanel : Panel
 {
-    public Color GradientFrom = Color.FromArgb(0x1d, 0x4e, 0xd8);
-    public Color GradientTo = Color.FromArgb(0x94, 0x00, 0xd3);
+    public Color GradientFrom = FlyFileApp.ACCENT_DEEP;
+    public Color GradientTo = FlyFileApp.PURPLE;
     public int Radius = 14;
 
     public GradientPanel() { DoubleBuffered = true; }
@@ -987,14 +1035,21 @@ class GradientPanel : Panel
 class LinkButton : Control
 {
     readonly string url;
+    readonly Bitmap logo; // иконка слева от подписи (логотип Telegram), может отсутствовать
     int radius = 10;
     bool hovered;
 
     public LinkButton(string text, string url, int x, int y, int w, int h)
+        : this(text, url, null, x, y, w, h)
+    {
+    }
+
+    public LinkButton(string text, string url, Bitmap icon, int x, int y, int w, int h)
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint
                 | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         this.url = url;
+        logo = icon;
         Text = text;
         Location = new Point(x, y);
         Size = new Size(w, h);
@@ -1007,14 +1062,8 @@ class LinkButton : Control
 
     void OpenUrl()
     {
-        if (url.Length == 0)
-        {
-            // Ссылку ещё не дали — говорим об этом честно, а не молча падаем.
-            MessageBox.Show(FlyFileApp.form,
-                "Ссылка пока не задана.\nАвтор ещё не прислал её — следи за обновлениями.",
-                "FlyFile");
-            return;
-        }
+        // Ссылки задаются на этапе сборки (Telegram, DonationAlerts) — ветки
+        // «ссылка не задана» не существует, мёртвый код не храним.
         try
         {
             // UseShellExecute=true — откроем в браузере/приложении по умолчанию.
@@ -1043,7 +1092,22 @@ class LinkButton : Control
             e.Graphics.FillPath(brush, path);
             e.Graphics.DrawPath(pen, path);
         }
-        var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter;
-        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, fg, flags);
+        // Иконка и подпись центрируются вместе как одна группа
+        int iconSize = logo != null ? FlyFileApp.S(20) : 0;
+        int gap = logo != null ? FlyFileApp.S(6) : 0;
+        Size textSize = TextRenderer.MeasureText(Text, Font);
+        float left = (Width - textSize.Width - iconSize - gap) / 2f;
+        if (logo != null)
+        {
+            int iconTop = (Height - iconSize) / 2;
+            var oldMode = e.Graphics.InterpolationMode;
+            e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic; // сжатие 64px без «лесенок»
+            e.Graphics.DrawImage(logo, new Rectangle((int)left, iconTop, iconSize, iconSize));
+            e.Graphics.InterpolationMode = oldMode;
+            left += iconSize + gap;
+        }
+        var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
+        TextRenderer.DrawText(e.Graphics, Text, Font,
+            new Rectangle((int)left, 0, textSize.Width + FlyFileApp.S(8), Height), fg, flags);
     }
 }
