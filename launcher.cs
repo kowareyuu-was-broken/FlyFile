@@ -53,6 +53,8 @@ class FlyFileApp
     static extern int SendMessage(IntPtr hWnd, int msg, int wParam, int lParam);
     [DllImport("user32.dll")]
     static extern uint GetDpiForSystem();
+    [DllImport("user32.dll")]
+    internal static extern uint GetDpiForWindow(IntPtr hwnd); // Win10 1607+; на старых — исключение
     const int WM_NCLBUTTONDOWN = 0xA1;
     const int HTCAPTION = 0x2;
 
@@ -64,7 +66,7 @@ class FlyFileApp
     static Label statusLabel, urlLabel, hintLabel, statusDot;
     static Label qrWait, pinLabel;
     static DarkCheck pinCheckBox, autostartCheckBox;
-    static PictureBox qrBox;
+    static PictureBox qrBox, barLogo;
     static System.Windows.Forms.Timer refreshTimer, flashTimer;
 
     // Сервер
@@ -152,7 +154,7 @@ class FlyFileApp
         };
         form.Controls.Add(titleBar);
 
-        var barLogo = new PictureBox();
+        barLogo = new PictureBox(); // статик-поле: при смене DPI перерисовываем картинку
         barLogo.Location = new Point(S(12), S(10));
         barLogo.Size = new Size(S(32), S(32));
         barLogo.Image = BuildLogo(S(32));
@@ -405,10 +407,18 @@ class FlyFileApp
     }
 
     // Логотип Telegram для кнопки: синий круг + белый самолётик.
-    // PNG собран заранее из официального SVG-пути (simple-icons) и вшит
-    // base64-строкой — окно остаётся одним файлом без внешних ресурсов.
+    // PNG отрисован из того же SVG, что и на сайте страницы для телефона
+    // (градиент #2AABEE -> #229ED9 + путь самолётика simple-icons), 128x128 —
+    // при сжатии до 20-30 px картинка чёткая. Вшит base64-строкой: окно
+    // остаётся одним файлом без внешних ресурсов.
     static readonly string TelegramIconPng =
-        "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";
+        "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAACXBIWXMAAAsTAAALEwEAmpwYAAAQyklEQVR4nO2dfZAb5X3HN5TmpUMznUmatITUd9KutCsbKHVoO5TErTE1DjgUMglp2pmWJM2UdIBJMp1kSlrzR5qxwQZ7QltMOL1rJa1sH7EDNoY7A7ZzNjb45c7YWkmnd61eVjrdne/se7GezrO6F520uju97O4jab8z3xmPzWiO+zzP7/u8C8PaTQB8jNiX1JCe9EMGhn+SYjK7SCbjoRj+HcqdGaRcmQTpTudId+Yq5c4AaPhn+Hfw3yh3Gv4375DuNEO5UrsMrtSTJJN+EH4m/Gyl//dUlYlg+C9Q7uw3SSazh2Iyv6Xc/BjF8KDCbujMKp2uMAntTI2RrvRJ0pXarXelv6GnM7eqQGTWGlPwkwYm+wDJZPdQDO8VhS0FfFe5U0U7k1f0ztSLeldqM/4G+wm1QUggAwM+vtaTe8jAZK0Ukx2lmOzK0BfgZ+qGT4qCL4Ffbmcyr3cmLSSdfnD9XvC7amNoUNS+NEEx/HaKySYNAvR5K9Xr09Xhl1nv4pKkK7mHorm1akOoucfn7qXc/CGDmy/UDB4B+KQrWbRzzjR3Qu/gtqqDyOUEwMdIhn+EYvhzEPq80YCfqg2+U9x6OvmBzpl8WG0I5aXek91iYLJnS8HXB1/GvHfVBn+puTN6R3xzx0eDnsnoDQz/m3LwrZb3ZHnJX8Z6J7doOvEW6eLWdVxDWH8w/nuUh99FufmZxnt9q8DnlsKfs86ZmNY7EztuYyKfwjpB1D5+E8XwgYZ7PeJ5T64C/mIl4ICOTvh0NLcRa+cFHDilM3j4G82B3zJ5D1aCX3QC6B3xgo5O7IUVEmsnrfPk7jAw/JAY+I7Je+cK8Euso+MX22b9wODJ/j3lyV5Ft+SnZcv7SvCV8BfsSEySdOKfsJYVA37H4Mm+aPA0ode3Wd7rV4JfWg0c8Z3YNnAT1mpr9waGdzcPfhvmPb1a" +
+        "x4HeETsAx1BYK8jApG6hmOybat5zzYE/Zx0d78dt/KcxlLWOTn7ewGQ/QLfkI5r3dHXwxQpQtM4RO6uxcp/DUJTeOdJFebI+dOGjn/f6ZeAXG0AcEPY4q3dyXRhKwpmxPzR4slfUvOeaVvLF4C/YHvMbmOAfYSgI5lJTyn4HzO/1zYDviAkm7LELa0zBP0BgtJ89imbJb+2811eAX4S/0AgcsX7ljqFtAzcZ3FkGTfjtkfe6KuCXNAJ7tBeuucjO3+DOvqjO7znZSv6yjcAR3SEvfCb3bTXvOSTgC7ZFCjp7+GHZNnYod3YCrZLf/nmvq2Z7VDBhj/BaZ+yLMpzJ5y+iBb9z8l5XBf6iI6fW7z0r3XF0isn+Ul3P55Qv+aLw5yqBLbJdGvguflNdx7RbpuQnkZjf1wt+wbZIAXdENjT/DB/D+9Eo+Wre61ZqBPbopaZGAcXwu9CAr+a9bkX4EcGELfLvTYG/1slTJMNPq/v3iZaBLzQAe3iiyz68puEGQDL8YTXvE2jmfVX4C/Y0fGNHzfuEovP7BuDDGAA6W+i+Ru7qva/mfaIlSr4Y/DmfrIv/3EVN9bwejT78KuDnHIb+cj0N4Fx7TPHaZH5vrxs+IKyhN2te9GkP+K21nq+TAv6cdbbI3TX0/sxhdX6faLjX3+mOg8feTIOfDuTAz8/mwT/3ZQBFS5r3ovChcVuod/XPsrgzBfV8fqIu+OuZBPjxyRw4GpkEkzMFUK4zqSlwu2uukUjc65fYGirg5rB25d7v5ne0bslXJu8pOg6+fywrQJ++UQm9XP95Kicv/PkqYA3997Lw4ctWJMNzrQlf/rzf0JsEz58bBbGrs6AWMb6rssMvOsQtu0egd2W2quv5iWXh3+4slviB5HWwcl8X15HwpKR5XwW+YK01+ED18s/wNvU+XkIU/v2/ToFXPxoHues3QKM6FJyQsdcvwiesIYBbQqZlHnDIjLZOyZc+7ylnHDzex4PD4UkwW293F9GvLo0pAn/OIwZm6OMVDQA+" +
+        "v9o68KXN+3sOcGBnHdm+Wm07PSJH3ovBL9oS3lRZ/l2ZPZ2+f//okTR4LTgJZlYxkm9E3+vPyJL3ovBhDFhDO8UaANuJ9+//lEmAZ8/kgS8/A+TSlkOcnCVfpAIEL4k8ud5ZeX/fwRR45dI4yE81PqirRbC23OmKKQYfFxwEpC30xwsNgGLSj6ELv7kl/9tvNX9QV4syk7Oyl/xy+EWHvr7K/G/9vL/dxYGfDIyAKyPTQGmdy0whAD8ItJbhFxYrgCv923bM+3t7k+CXg82ZuzdLvwlNyJv3ZeAXPXyiSH8buIl0ZcbbKe//8W0evBm51vQyf70JH/jy0KjseS9qSzAvvFpuYFI4OvDrL/l3uDnwH6fy4KNc88t8ZHwGPPEuL+zg7b001tBn/exUTpGSL2bh1LCw/t/Cef+V3hR4eWgcZCUo8zM3CuD/hsYWt28dMWC5PN7QZ/7D0RQS8HFLEGjMwS0Y5U4/1Yp5/62jPHg9DBdtgCS6lJsGf/dGasnhjaeP83VvAM3rnn1xBfK+Er5gc+AJDH43Xqvk/ToXB54+kQMfZqaAVJq5UQCvXBoDa50lR7rsUfCdvgyYanAMMDp1Q5m8r4A/LFhrDjyHka60B/W8h6P5lwbHAX9N2tH8h5kpsOVQsuLIFoTfjAHg+cyUciW/DH7RATdGulPvopr3jx7hgds30ZRf/nK6PlsQDnaIndf7/rHmwIfqDVxVLO8r4QsNoB8j3ekhlPJ+rVDmR8BJ7jqQQxd4kV4/B/+p9/imbgztOjeiXN5XwBd8AdO7UgkU8v6e3hTYeX4MJCak2YKtlvWG0qwvOaj5w+PZpq8j/Nu7GcXyXsxaSyCGkc5UXsm8f2SuzF+TcXH+cm4aPFw2wteVwH/mVA5IsSP81UMJBfNexOZADiOd6Um5Sz7l4sC/vpcDJ5PSjeZr6vWORfj/dVoa+LB9r6MjCua9mAMTsALMygX/7v3FMs/JVOZLNZSdBg+9LtLrHYvwn/8w3/A8v5rCYzNK571IBfDP" +
+        "zjUAafP+Dqa4KTMhclFCjl6/58Losr1eb4+CvUONLfGupHdik4rmvUjvX2gAk1LmPRzcXR6R77RNqeC+wNfEsr4EPumIApq9KvnPYvxoTNm8L4cv2A8jIJmXMu/hGTslev1Lg1WyvgS+gY6Bg8EJWX6mZwayCud9Kfg5m/05jHQl41LO799LyDOfnxc89FG+hi8G/w5nDPTHrsn2c33zSFLZvC+HbwkArSkQxfTO1KCU83s4zZN6CXd+lP0/g2Vr+FVu4d7ljoHTSfkaJhz53OWKIFDyS3t/AGjN/vMY6Uodk3o9/+59KbDr/BgIjkkzFmBHpsGjh9Orun//5544uMjLO/2Mjc+gA18Av+C3YQR4pFzPL93GJekEeOwoD3ouXwWR8dmm9PqXh8bAumq9vgz+vfsTwJeX/1xgP5wBKJ33lfCBxuR3w6XgXdLBX/6E7tY30sK6wPupqZqXXeHO3dZq83oR+Btf40B0XJnZyMuDecXzvhz+nHfABvAkCvfx7t7HgR+eyIEDgQkwPDojuiADGwncJPreMR5+meKqn1y5/9ecbHsMYvrx8QwCeV9uP9DAAyGkk3sIxfv3X/Jw4FtHM+BHJ3LgpwMj4Lv9PPiSJ1HzezubD3IgqSB8qK1wD0D5vF8CX7DJ9wBGOJIa1OA364m1v+5NKA5/tgDAWkdY8byvgA9t9H2x+CCkkxuVOu/lhg8XeeCun9Ly56dRyful8M2+4rFw4WYQzZ1st/f14PFrFPRGaAKJvK+wyXd88WoYze1ut/f19gekX99fjXafH0Ej78usMfsXr4jrXdw30IBff8kv985zeYCCfvBOCpGSX9EAHllsAHTm1lbOezHf7oyBQZlX/MS0qTeGHHzoNaay7x7W0ZwXefirfluv+PjClw/EhUOfSmlypgD0NgTyvrz3m/xDFS+E6OjE7lbN++Xe21lLR4HdOy7ZSZ/lBCsQCnlf2QDY5ysagN4R39yqeb+a93Yefzst+2rgfv84MiW/ZPoHK0Dll0jAb6HW" +
+        "04k8UiW/TvjV7t/f5YoBFytfNdh+NoccfK2RFX8mrjgY5CzIwK+z5K/m8YXv9KVkOZj6+NtJxfO+ZN4/7x6smgiae7CV876Wlzf+zBUVqoGU+qt9EcXzXuj1i/ABbmb/tmoD2HAM3KyjE4lWK/mNvLfz3b60JPsF8PUxJEp+CXytkV3+sehiDCS2txL8Zry3s97d/GpwJnUNLfgmH9AY2Z9jK8lgjeB6R7zQLnlfy2XMf+lLgdRkc6qB/cooCnlf2vsLRI9Xs2IDKFaB+OvtlPe13Mf7CyYKDocaPyr+s4GM4nm/pPebfAex1UpHcxtRLflyva/31Lvphp6X29QbVbzkl7rb6K3tq+N0jsQHqMGX+329v2QioC86UdcpYJTga0y+UzXBFxqAPf5wO+d9Lad0nxngwUQNr1FVz3+Z8r5i8Of/KlaP9HT8dDvnPVHDEe2/ORAFp5LXVnUEbPNrYuVf3l6/aPb9hZM/NTcAuD/QAXlPrPK8HmENgmdP8cJrX9W0dzCveMlf2vuvbKwL/kIjsMdf74S8x2s4r7feGQK7PswBdmRq4TEJ+MLJ/14cATorKvBZuOvnwhoVXBfQ2eNTrVfy5bl/v85ebBAU3PdHIO9L4I8RZu8XsGaIcMR2tBZ8VO7fB2Qv+RA+dLfxyo+wZuk2JvIpnSPm66S8x1Hawq0ZvndoxTX/WqWjoxt19mih0/Iebwn4RfAawd4bNS/6rFaEPba7k/MeV3o9f0X4gpf/fuBGBE8N6Ryx82jBV/NeMw/f6B1oeukvl5YOryUc0atq3geQgt9tYjP4K+xtmBwibJFHhPEA4iW//fOene/5hS6z72uYnNLZojtRht8heQ/m/AtMdm0DNxG2qEvN+4AiJX+h9BtZJ2QhfwPAMAwOOAhb9Ig6vw8oA9/E9uF72E9gSkr/aub3CVv0rNIlv2Py3rQA/4zhpaFbMBSkc8Q/S9gjV9S898uR96C7x+vv/lXg8xhK0juDXYQtzKrze79kJX8OPtv16vAaDEWR" +
+        "lthnCHt4AKnFnZYq+b7l4RvZMxqr/3MYyjIwqVsIW/iImvf+puV9seezfbiN/TTWCoKXD3Fb2KnO732NwzcK8PevMQU/ibWUhHWC8A7CGiqo6/m++uD3eAuaHvYXis3zmyHCEt5EWMNJNe99teZ9RmP01neaFzXhtuhtuC10XJ3f+1aV9xoje3qN6XIX1k6CN48JW/hZwha6oa7ns1VLfreR3SP5lq6Swi3DGwhbcAiZzRwzGlM8TQ97UbKTPChWA9wWfhq3hsbU+b13orvH+2zVZ1vaWXo6fCthDVo7dT1fY/Ie0lgCf4J1unS20H1aS/C9jtm/N3oHGr6x044izMNfwa3BI22b90b2dNtM7aQUYR2+E7cGrbhleLb1Sr5vKXyjt6AxsW91G9mtSv9eW07wCw1w8/BPcHMw3Brw2RLwbKLb5N2Om1mt0r/HlteGY8du1pqCD2jNARNuCYwgm/dGb67b5DV2GX2bN2w7drPSv7e2lLDRZA3cj5uHd2nNgUtK573GyA5pjOzO7h7vpo6cyikt+Ow5bgp8XWvxv4BbAidwSyAvHXw2rzWxxzUm3wsao/dR5E7lqCpqjSnYpTH7t+CWwA+05sBzGlPApTH5+7Um3wWNyR/Tmnw5jdk/Ng9c+DP8O+Hf2AsaI9uvNbJOrdH3nKaHfQJ+uxayp3Aa1P8DFpprqA6n1CsAAAAASUVORK5CYII=";
+
 
     static Bitmap BuildTelegramIcon()
     {
@@ -778,17 +788,125 @@ class FlyFileApp
         SaveSettings();
         if (running) StopServer(); // закрываем окно — останавливаем сервер
     }
+
+    // — Переезд окна на монитор с другим DPI (PerMonitorV2)
+    //
+    // Все координаты строились через S() при старте окна. При смене DPI
+    // (WM_DPICHANGED) пересчитываем их отношением нового масштаба к старому:
+    // шрифты, позиции, размеры и картинку, нарисованную под старый масштаб.
+    internal static void ApplyDpi(int dpi, Rectangle suggested) // вызывает FlyForm при смене монитора
+    {
+        if (dpi <= 0 || form == null) return;
+        float newScale = dpi / 96f;
+        float ratio = newScale / Scale;
+        if (Math.Abs(ratio - 1f) < 0.01f) return; // DPI не изменился — нечего делать
+        Scale = newScale;
+
+        if (suggested != Rectangle.Empty && suggested.Width > 0 && suggested.Height > 0)
+            form.Bounds = suggested; // Windows подсказал, где окну быть на новом мониторе
+        else
+            form.Bounds = new Rectangle(form.Left, form.Top,
+                (int)Math.Round(form.Width * ratio), (int)Math.Round(form.Height * ratio));
+
+        ScaleFonts(form.Controls, ratio);
+        ScaleBounds(form.Controls, ratio);
+
+        // Логотип в шапке — растровый, перерисовываем под новый размер.
+        // QR-код в PictureBox с Zoom подтянется сам.
+        if (barLogo != null && barLogo.Image != null)
+        {
+            var old = barLogo.Image;
+            barLogo.Image = BuildLogo(barLogo.Width);
+            old.Dispose();
+        }
+        form.Invalidate(true);
+    }
+
+    static void ScaleFonts(Control.ControlCollection controls, float ratio)
+    {
+        foreach (Control c in controls)
+        {
+            // Шрифт, унаследованный от родителя, не трогаем: родитель уже
+            // отмасштабирован, повторный проход удвоил бы кегль.
+            Control parent = c.Parent;
+            bool inherited = parent != null && c.Font == parent.Font;
+            if (!inherited && c.Font != null && c.Font.Size > 0)
+            {
+                // Кегль округляем до четвертей point.
+                float size = (float)Math.Round(c.Font.Size * ratio * 4f) / 4f;
+                c.Font = new Font(c.Font.FontFamily, size, c.Font.Style);
+            }
+            if (c.HasChildren) ScaleFonts(c.Controls, ratio);
+        }
+    }
+
+    static void ScaleBounds(Control.ControlCollection controls, float ratio)
+    {
+        foreach (Control c in controls)
+        {
+            // Сначала дети: RoundedField.OnResize пересчитает внутренние
+            // поля уже под новый размер родителя.
+            if (c.HasChildren) ScaleBounds(c.Controls, ratio);
+            c.Location = new Point((int)Math.Round(c.Left * ratio), (int)Math.Round(c.Top * ratio));
+            c.Size = new Size((int)Math.Round(c.Width * ratio), (int)Math.Round(c.Height * ratio));
+        }
+    }
 }
 
 // Форма с двойной буферизацией — фон и рамка перерисовываются без мерцания.
 class FlyForm : Form
 {
+    const int WM_DPICHANGED = 0x02E0; // переместили окно на монитор с другим DPI
+
     public FlyForm()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint
                 | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         AutoScaleMode = AutoScaleMode.None; // масштабируем сами (DPI-масштаб в Main)
     }
+
+    // Смена монитора: Windows шлёт WM_DPICHANGED с новым DPI и подсказкой,
+    // где окну быть. Пересчитываем всю раскладку под новый масштаб.
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_DPICHANGED)
+        {
+            int dpi = m.WParam.ToInt32() & 0xFFFF;
+            try
+            {
+                RECT r = (RECT)Marshal.PtrToStructure(m.LParam, typeof(RECT));
+                FlyFileApp.ApplyDpi(dpi, new Rectangle(r.left, r.top,
+                    r.right - r.left, r.bottom - r.top));
+            }
+            catch
+            {
+                FlyFileApp.ApplyDpi(dpi, Rectangle.Empty);
+            }
+        }
+        base.WndProc(ref m);
+    }
+
+    // Окно могло открыться на мониторе с другим DPI, чем системный при старте:
+    // сверяемся с реальным DPI этого окна и пересчитываем раскладку.
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try
+        {
+            uint dpi = FlyFileApp.GetDpiForWindow(Handle);
+            if (dpi != 0 && Math.Abs(dpi / 96f - FlyFileApp.Scale) > 0.01f)
+                FlyFileApp.ApplyDpi((int)dpi, Rectangle.Empty);
+        }
+        catch { } // на старых Win10 функции нет — оставляем раскладку как построили
+    }
+}
+
+// RECT из lParam сообщения WM_DPICHANGED (suggested-прямоугольник окна).
+// Поля заполняет Marshal.PtrToStructure — компилятор этого не видит,
+// поэтому CS0649 («не присваивались») — ложное срабатывание, игнорируем.
+struct RECT
+{
+    public int left, top, right, bottom;
 }
 
 // Метка без «прямоугольника» позади текста: фон берём у родителя,
@@ -1101,7 +1219,7 @@ class LinkButton : Control
         {
             int iconTop = (Height - iconSize) / 2;
             var oldMode = e.Graphics.InterpolationMode;
-            e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic; // сжатие 64px без «лесенок»
+            e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic; // сжатие 128px без «лесенок»
             e.Graphics.DrawImage(logo, new Rectangle((int)left, iconTop, iconSize, iconSize));
             e.Graphics.InterpolationMode = oldMode;
             left += iconSize + gap;
