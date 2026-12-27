@@ -1,0 +1,59 @@
+# Релиз FlyFile: по тегу v* собираем сервер (Go) и окно (csc) и выкладываем
+# оба exe + контрольные суммы в GitHub Release.
+#
+# Окно собирается «вручную»: csc.exe из .NET Framework (он есть на каждом
+# runner), иконка — через готовый flyfile.res, DPI-манифест — инжектором
+# inject_manifest.cs (rc.exe не умеет встраивать манифест так, как нужно).
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: setup-go@v5
+        with:
+          go-version-file: go.mod # версия из go.mod, чтобы не расходиться
+
+      - name: Build server
+        run: go build -trimpath -ldflags "-s -w" -o FlyFileServer.exe .
+
+      - name: Build launcher (csc + icon + DPI manifest)
+        shell: pwsh
+        run: |
+          $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          & $csc /nologo /target:winexe /out:FlyFile.exe /r:System.dll /r:System.Drawing.dll /win32res:flyfile.res launcher.cs
+          if ($LASTEXITCODE -ne 0) { throw "csc failed: $LASTEXITCODE" }
+          & $csc /nologo /target:exe /out:inject_manifest.exe inject_manifest.cs
+          if ($LASTEXITCODE -ne 0) { throw "injector build failed: $LASTEXITCODE" }
+          ./inject_manifest.exe FlyFile.exe flyfile.manifest
+          if ($LASTEXITCODE -ne 0) { throw "manifest injection failed: $LASTEXITCODE" }
+
+      - name: Smoke test server
+        shell: pwsh
+        run: ./test_flyfile.ps1
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-FileHash FlyFileServer.exe, FlyFile.exe -Algorithm SHA256 |
+            ForEach-Object { "{0}  {1}" -f $_.Hash, (Split-Path $_.Path -Leaf) } |
+            Set-Content checksums.txt
+
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            FlyFileServer.exe
+            FlyFile.exe
+            checksums.txt

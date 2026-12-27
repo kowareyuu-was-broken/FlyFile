@@ -79,6 +79,9 @@ csc.exe /nologo /target:exe /out:inject_manifest.exe inject_manifest.cs
 `flyfile.ico` можно перегенерировать из `makeicon.cs` (логотип: скруглённый синий
 бейдж с белой стрелкой).
 
+Готовые сборки публикуются автоматически: `.github/workflows/release.yml` по тегу
+`v*` собирает оба exe, прогоняет смоук-тесты и выкладывает их в GitHub Releases.
+
 ## Структура проекта
 
 ```
@@ -92,6 +95,8 @@ FlyFile/
 ├── makeicon.cs          # генератор ICO из логотипа
 ├── inject_manifest.cs   # встраивание манифеста в exe
 ├── test_flyfile.ps1     # смоук-тесты сервера (запуск: pwsh test_flyfile.ps1)
+├── .github/workflows/
+│   └── release.yml      # автосборка и GitHub Releases по тегу v*
 └── logo.svg             # логотип в векторе
 ```
 
