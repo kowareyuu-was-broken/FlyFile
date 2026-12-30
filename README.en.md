@@ -23,8 +23,7 @@ Stack: a Go server (Windows) + a C# (WinForms) control window + a web page in th
 - the list of already-saved files is right on the page;
 - Windows window: folder choice, port, connection code, autostart, start/stop, QR code with the address;
 - autostart with Windows (a checkbox in the window); if the server is already running, the window connects to it instead of starting a second one on the same port;
-- protection against two copies of the window: the second one immediately reports that FlyFile is already running;
-- "Support the author" and "Telegram" buttons at the bottom of the window.
+- protection against two copies of the window: the second one immediately reports that FlyFile is already running.
 
 ## Quick start (ready build)
 
