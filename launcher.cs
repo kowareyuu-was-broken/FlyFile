@@ -28,7 +28,7 @@ class FlyFileApp
     static readonly string DonateUrl = "https://www.donationalerts.com/r/kowareyuu";
     static readonly string TelegramUrl = "https://t.me/kowareyuuwasbroken";
 
-    // Палитра: тёмно-синяя с фиолетовым акцентом
+    // Палитра: тёмно-синяя, один синий акцент
     internal static readonly Color BG = Color.FromArgb(0x0a, 0x11, 0x22);
     internal static readonly Color PANEL = Color.FromArgb(0x12, 0x1a, 0x30);
     internal static readonly Color CARD = Color.FromArgb(0x1a, 0x25, 0x47);
@@ -39,7 +39,6 @@ class FlyFileApp
     internal static readonly Color TEXT = Color.FromArgb(0xe6, 0xec, 0xff);
     internal static readonly Color MUTED = Color.FromArgb(0x8e, 0xa0, 0xc6);
     internal static readonly Color BORDER = Color.FromArgb(0x2a, 0x3a, 0x66);
-    internal static readonly Color PURPLE = Color.FromArgb(0x94, 0x00, 0xd3);
 
     // DPI-масштаб (в манифесте объявлен PerMonitorV2, координаты умножаем на масштаб)
     internal static float Scale = 1f;
@@ -61,7 +60,7 @@ class FlyFileApp
     // Элементы окна
     internal static FlyForm form;
     static RoundedField folderField, portField;
-    static GradientButton runButton, browseButton;
+    static ActionButton runButton, browseButton;
     static GlyphButton minButton, closeButton;
     static Label statusLabel, urlLabel, hintLabel, statusDot;
     static Label qrWait, pinLabel;
@@ -146,12 +145,6 @@ class FlyFileApp
         titleBar.Location = new Point(0, 0);
         titleBar.Size = new Size(S(460), S(54));
         titleBar.BackColor = PANEL;
-        titleBar.Paint += (s, e) =>
-        {
-            var strip = new Rectangle(0, titleBar.Height - S(3), titleBar.Width, S(3));
-            using (var brush = new LinearGradientBrush(strip, ACCENT_DEEP, PURPLE, LinearGradientMode.Horizontal))
-                e.Graphics.FillRectangle(brush, strip);
-        };
         form.Controls.Add(titleBar);
 
         barLogo = new PictureBox(); // статик-поле: при смене DPI перерисовываем картинку
@@ -218,7 +211,8 @@ class FlyFileApp
         folderField.Value = folder;
         card.Controls.Add(folderField);
 
-        browseButton = new GradientButton("Обзор…", S(334), S(32), S(80), S(32));
+        browseButton = new ActionButton("Обзор…", S(334), S(32), S(80), S(32));
+        browseButton.Ghost = true;
         browseButton.Font = F(9, FontStyle.Regular);
         browseButton.Click += BrowseClick;
         card.Controls.Add(browseButton);
@@ -274,7 +268,7 @@ class FlyFileApp
         card.Controls.Add(autostartCheckBox);
 
         // — Запуск
-        runButton = new GradientButton("Запустить сервер", S(16), S(278), S(428), S(48));
+        runButton = new ActionButton("Запустить сервер", S(16), S(278), S(428), S(48));
         runButton.Font = F(11, FontStyle.Bold);
         runButton.Click += RunClick;
         form.Controls.Add(runButton);
@@ -296,11 +290,11 @@ class FlyFileApp
         statusLabel.Text = "Сервер не запущен.";
         form.Controls.Add(statusLabel);
 
-        // — QR-код в рамке с градиентом
-        var qrFrame = new GradientPanel();
+        // — QR-код в тихой рамке: белый код внутри — яркий объект момента
+        var qrFrame = new CardPanel();
         qrFrame.Location = new Point(S(114), S(384));
         qrFrame.Size = new Size(S(232), S(232));
-        qrFrame.BackColor = PANEL; // градиент теперь по умолчанию у GradientPanel // фон для вложенных меток (саму панель рисует градиент)
+        qrFrame.BackColor = PANEL;
         form.Controls.Add(qrFrame);
 
         qrBox = new PictureBox();
@@ -321,7 +315,7 @@ class FlyFileApp
         qrFrame.Controls.Add(qrWait);
 
         urlLabel = new TLabel();
-        urlLabel.Font = F(9, FontStyle.Bold);
+        urlLabel.Font = F(9, FontStyle.Regular);
         urlLabel.ForeColor = TEXT;
         urlLabel.Location = new Point(S(16), S(622));
         urlLabel.Size = new Size(S(428), S(26));
@@ -548,7 +542,9 @@ class FlyFileApp
         var psi = new System.Diagnostics.ProcessStartInfo();
         psi.FileName = serverExe;
         psi.Arguments = "-port " + port + " -dest \"" + folder + "\"";
-        if (pinEnabled) psi.Arguments += " -pin " + appPin;
+        // Код не светим в командной строке (она видна в диспетчере задач) —
+        // передаём через переменную окружения, сервер читает FLYFILE_PIN.
+        if (pinEnabled) psi.EnvironmentVariables["FLYFILE_PIN"] = appPin;
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
         try { System.Diagnostics.Process.Start(psi); }
@@ -603,7 +599,8 @@ class FlyFileApp
         var psi = new System.Diagnostics.ProcessStartInfo();
         psi.FileName = serverExe;
         psi.Arguments = "-port " + p + " -dest \"" + dest + "\"";
-        if (pinEnabled) psi.Arguments += " -pin " + appPin;
+        // Код — через переменную окружения, а не в командной строке (см. StartServerSilent).
+        if (pinEnabled) psi.EnvironmentVariables["FLYFILE_PIN"] = appPin;
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
         psi.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
@@ -669,8 +666,12 @@ class FlyFileApp
         {
             string info = Fetch("http://127.0.0.1:" + port + "/info", 800);
             if (info.Length == 0) return;
+            // Подхватываем только свой сервер: /info обязан содержать поле "url"
+            // (у любого чужого HTTP-сервера на этом порту его нет).
+            if (ExtractJsonString(info, "url").Length == 0) return;
             var procs = System.Diagnostics.Process.GetProcessesByName("FlyFileServer");
-            if (procs.Length > 0) server = procs[0]; // хендл, чтобы кнопка «Остановить» сработала
+            if (procs.Length == 0) return; // сам сервер не найден — не считаем это своим
+            server = procs[0]; // хендл, чтобы кнопка «Остановить» сработала
             running = true;
             runButton.Text = "Остановить сервер";
             folderField.Enabled = false;
@@ -764,6 +765,8 @@ class FlyFileApp
     {
         var req = HttpWebRequest.Create(url);
         req.Timeout = 3000;
+        // /qr теперь требует PIN — передаём его заголовком, иначе получим 401.
+        if (appPin.Length > 0) req.Headers["X-Pin"] = appPin;
         using (var resp = req.GetResponse())
         using (var stream = resp.GetResponseStream())
         {
@@ -923,15 +926,14 @@ class TLabel : Label
     }
 }
 
-// Кнопка со скруглёнными углами и градиентом.
-class GradientButton : Control
+// Кнопка действия: цельная заливка акцентом; Ghost — тихий вторичный вариант.
+class ActionButton : Control
 {
-    public Color GradientFrom = FlyFileApp.ACCENT;
-    public Color GradientTo = FlyFileApp.ACCENT_LIGHT;
-    public int Radius = 12;
+    public int Radius = 10;
+    public bool Ghost;
     bool hovered;
 
-    public GradientButton(string text, int x, int y, int w, int h)
+    public ActionButton(string text, int x, int y, int w, int h)
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint
                 | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -948,14 +950,24 @@ class GradientButton : Control
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         var r = new RectangleF(0, 0, Width - 1, Height - 1);
         using (var path = FlyFileApp.RoundedRect(r, Radius))
-        using (var brush = new LinearGradientBrush(r,
-            hovered ? GradientTo : GradientFrom,
-            hovered ? GradientFrom : GradientTo,
-            LinearGradientMode.ForwardDiagonal))
-            e.Graphics.FillPath(brush, path);
+        {
+            if (Ghost)
+            {
+                using (var fill = new SolidBrush(FlyFileApp.FIELD))
+                    e.Graphics.FillPath(fill, path);
+                using (var pen = new Pen(hovered ? FlyFileApp.ACCENT_LIGHT : FlyFileApp.BORDER, 1f))
+                    e.Graphics.DrawPath(pen, path);
+            }
+            else
+            {
+                using (var fill = new SolidBrush(hovered ? FlyFileApp.ACCENT_LIGHT : FlyFileApp.ACCENT))
+                    e.Graphics.FillPath(fill, path);
+            }
+        }
 
         var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter;
-        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, Color.White, flags);
+        var textColor = Ghost ? (hovered ? FlyFileApp.TEXT : FlyFileApp.MUTED) : Color.White;
+        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, textColor, flags);
     }
 }
 
@@ -1129,24 +1141,7 @@ class CardPanel : Panel
     }
 }
 
-// Панель с градиентной заливкой (скруглённая рамка вокруг QR-кода).
-class GradientPanel : Panel
-{
-    public Color GradientFrom = FlyFileApp.ACCENT_DEEP;
-    public Color GradientTo = FlyFileApp.PURPLE;
-    public int Radius = 14;
 
-    public GradientPanel() { DoubleBuffered = true; }
-
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        var r = new RectangleF(0, 0, Width - 1, Height - 1);
-        using (var path = FlyFileApp.RoundedRect(r, Radius))
-        using (var brush = new LinearGradientBrush(r, GradientFrom, GradientTo, LinearGradientMode.ForwardDiagonal))
-            e.Graphics.FillPath(brush, path);
-    }
-}
 
 // Кнопка-ссылка внизу окна: значок + подпись, открывает страницу в браузере
 // по умолчанию (DonationAlerts, Telegram-канал и т.п.).

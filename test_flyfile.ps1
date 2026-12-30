@@ -80,8 +80,11 @@ Write-Host ""
 Write-Host "download path-traversal attempt (expect 404):"
 $code = curl.exe -s -o NUL -w "%{http_code}" "http://127.0.0.1:8812/download?name=../../windows/win.ini&pin=4821"
 Write-Host "  http=$code"
+Write-Host "QR without pin (expect 401):"
+$code = curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:8812/qr
+Write-Host "  http=$code"
 Write-Host "QR with pin (expect PNG, check it's image):"
-$qr = curl.exe -s -o "$env:TEMP\q.png" -w "%{http_code}" http://127.0.0.1:8812/qr
+$qr = curl.exe -s -H "X-Pin: 4821" -o "$env:TEMP\q.png" -w "%{http_code}" http://127.0.0.1:8812/qr
 Write-Host "  http=$qr size=$((Get-Item "$env:TEMP\q.png").Length)"
 
 Stop-Process $srv2.Id -Force -ErrorAction SilentlyContinue

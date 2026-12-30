@@ -1,14 +1,17 @@
 // FlyFile — мини-сервер для обмена файлами между телефоном и ПК по локальной сети (Wi-Fi).
 //
 // Запуск:
-//   FlyFileServer.exe                    // порт 8765, папка ~\Documents\FlyFile
-//   FlyFileServer.exe -port 9000 -dest D:\drops
-//   FlyFileServer.exe -pin 4821          // требует код подключения (4 цифры)
+//
+//	FlyFileServer.exe                    // порт 8765, папка ~\Documents\FlyFile
+//	FlyFileServer.exe -port 9000 -dest D:\drops
+//	FlyFileServer.exe -pin 4821          // требует код подключения (4 цифры)
+//	FlyFileServer.exe                    // код можно не передавать аргументом: FLYFILE_PIN=4821
 //
 // Телефон открывает http://<IP-ПК>:8765 в браузере: загружает файлы и забирает сохранённые.
 package main
 
 import (
+	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"flag"
@@ -20,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,9 +35,10 @@ import (
 //go:embed web/index.html
 var webFS embed.FS
 
-var destDir string // папка, куда сохраняем принятые файлы
-var servePort int  // порт, на котором слушаем (нужен для пересчёта адреса)
-var appPin string  // код подключения; пусто = без кода
+var destDir string       // папка, куда сохраняем принятые файлы
+var servePort int        // порт, на котором слушаем (нужен для пересчёта адреса)
+var appPin string        // код подключения; пусто = без кода
+var maxUploadBytes int64 // лимит размера файла; 0 = без лимита
 
 var (
 	primaryURL string
@@ -43,11 +48,39 @@ var (
 	uploadMu sync.Mutex
 )
 
+// Защита PIN от перебора: после pinMaxFails неудачных попыток с одного IP
+// доступ блокируется на pinBlockDur; по истечении счётчик сбрасывается.
+const (
+	pinMaxFails = 5
+	pinBlockDur = 60 * time.Second
+)
+
+type pinAttempt struct {
+	count int
+	first time.Time
+}
+
+var (
+	pinMu    sync.Mutex
+	pinFails = map[string]*pinAttempt{}
+)
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
 func main() {
 	port := flag.Int("port", 8765, "порт для прослушивания")
 	dest := flag.String("dest", defaultDest(), "папка для сохранения файлов")
-	pin := flag.String("pin", "", "код подключения (пусто = без кода)")
+	pin := flag.String("pin", "", "код подключения (пусто = без кода; можно задать через FLYFILE_PIN)")
+	maxMB := flag.Int64("maxmb", 0, "максимальный размер загружаемого файла в МБ (0 = без лимита)")
 	flag.Parse()
+
+	maxUploadBytes = *maxMB * 1024 * 1024
 
 	if err := os.MkdirAll(*dest, 0o755); err != nil {
 		fmt.Fprintf(os.Stderr, "не удалось создать папку %s: %v\n", *dest, err)
@@ -55,13 +88,16 @@ func main() {
 	}
 	destDir = *dest
 	appPin = strings.TrimSpace(*pin)
+	if appPin == "" {
+		appPin = strings.TrimSpace(os.Getenv("FLYFILE_PIN"))
+	}
 
 	cleanupParts(destDir) // убрать недописанные .part от прошлых запусков
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", serveIndex)
-	mux.HandleFunc("/info", handleInfo) // публичный: говорит странице, нужен ли код
-	mux.HandleFunc("/qr", handleQR)     // публичный: QR с адресом (и кодом, если задан)
+	mux.HandleFunc("/info", handleInfo)         // публичный: говорит странице, нужен ли код
+	mux.HandleFunc("/qr", requirePin(handleQR)) // QR с адресом (и кодом); требует PIN, чтобы код не утекал
 	mux.HandleFunc("/upload", requirePin(handleUpload))
 	mux.HandleFunc("/files", requirePin(handleFiles))
 	mux.HandleFunc("/download", requirePin(handleDownload))
@@ -112,15 +148,43 @@ func requirePin(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
+		ip := clientIP(r)
+
+		pinMu.Lock()
+		if att, ok := pinFails[ip]; ok && att.count >= pinMaxFails {
+			if time.Since(att.first) < pinBlockDur {
+				pinMu.Unlock()
+				http.Error(w, "слишком много попыток — подожди минуту", http.StatusTooManyRequests)
+				return
+			}
+			delete(pinFails, ip) // блокировка истекла — даём новую попытку
+		}
+		pinMu.Unlock()
+
 		got := r.Header.Get("X-Pin")
 		if got == "" {
 			got = r.URL.Query().Get("pin")
 		}
-		if got != appPin {
-			http.Error(w, "нужен код подключения", http.StatusUnauthorized)
+		if subtle.ConstantTimeCompare([]byte(got), []byte(appPin)) == 1 {
+			pinMu.Lock()
+			delete(pinFails, ip) // успех — сбрасываем счётчик
+			pinMu.Unlock()
+			next(w, r)
 			return
 		}
-		next(w, r)
+
+		pinMu.Lock()
+		att := pinFails[ip]
+		if att == nil {
+			att = &pinAttempt{}
+			pinFails[ip] = att
+		}
+		if att.count == 0 {
+			att.first = time.Now()
+		}
+		att.count++
+		pinMu.Unlock()
+		http.Error(w, "нужен код подключения", http.StatusUnauthorized)
 	}
 }
 
@@ -219,6 +283,12 @@ func handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
+	if maxUploadBytes > 0 && header.Size > maxUploadBytes {
+		http.Error(w, fmt.Sprintf("файл больше лимита (%d МБ)", maxUploadBytes/1024/1024),
+			http.StatusRequestEntityTooLarge)
+		return
+	}
+
 	name := safeName(header.Filename)
 
 	// Каждый файл пишет в свой УНИКАЛЬНЫЙ .part — одинаковые имена больше не
@@ -234,7 +304,11 @@ func handleUpload(w http.ResponseWriter, r *http.Request) {
 	closeErr := tmp.Close()
 	if err != nil || closeErr != nil {
 		os.Remove(tmpName)
-		http.Error(w, "не удалось сохранить файл: "+err.Error(), http.StatusInternalServerError)
+		msg := "не удалось сохранить файл"
+		if err != nil {
+			msg += ": " + err.Error() + " (возможно, нет места на диске)"
+		}
+		http.Error(w, msg, http.StatusInternalServerError)
 		return
 	}
 
@@ -256,22 +330,47 @@ func handleUpload(w http.ResponseWriter, r *http.Request) {
 		"ok":   true,
 		"name": filepath.Base(target),
 		"size": written,
-		"path": target,
 	})
 }
 
-// handleFiles отдаёт список уже сохранённых файлов (для подтверждения на странице
-// и для раздела «скачать на телефон»).
+// handleFiles маршрутизирует по методу: GET/HEAD — список, DELETE — удалить файл.
 func handleFiles(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodDelete:
+		handleFileDelete(w, r)
+	case http.MethodGet, http.MethodHead:
+		handleFileList(w, r)
+	default:
+		http.Error(w, "нужен GET или DELETE", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleFileList отдаёт список сохранённых файлов с пагинацией (?limit=&offset=).
+func handleFileList(w http.ResponseWriter, r *http.Request) {
+	limit, offset := 50, 0
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	if v := r.URL.Query().Get("offset"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			offset = n
+		}
+	}
+	if limit > 500 {
+		limit = 500
+	}
+
 	entries, err := os.ReadDir(destDir)
 	if err != nil {
 		http.Error(w, "не удалось прочитать папку", http.StatusInternalServerError)
 		return
 	}
 	type fileInfo struct {
-		Name string `json:"name"`
-		Size int64  `json:"size"`
-		Time string `json:"time"`
+		Name string    `json:"name"`
+		Size int64     `json:"size"`
+		Time string    `json:"time"`
 		mt   time.Time // реальное время для сортировки (в JSON не попадает)
 	}
 	files := make([]fileInfo, 0, len(entries)) // не null, а [] — иначе страница получает null
@@ -293,10 +392,41 @@ func handleFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	// Сначала свежие сверху — по настоящему времени, а не по строке.
 	sort.Slice(files, func(i, j int) bool { return files[i].mt.After(files[j].mt) })
-	if len(files) > 50 {
-		files = files[:50]
+	if offset > len(files) {
+		offset = len(files)
 	}
-	writeJSON(w, files)
+	end := offset + limit
+	if end > len(files) {
+		end = len(files)
+	}
+	writeJSON(w, files[offset:end])
+}
+
+// handleFileDelete удаляет один файл из папки сохранения (тот же щит от обхода пути,
+// что и в /download).
+func handleFileDelete(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	if name == "" {
+		http.Error(w, "не указано имя файла", http.StatusBadRequest)
+		return
+	}
+	clean := filepath.Base(name)
+	full := filepath.Join(destDir, clean)
+	absDir, _ := filepath.Abs(destDir)
+	absFull, _ := filepath.Abs(full)
+	if !strings.HasPrefix(absFull, absDir+string(os.PathSeparator)) {
+		http.Error(w, "файл не найден", http.StatusNotFound)
+		return
+	}
+	if err := os.Remove(full); err != nil {
+		if os.IsNotExist(err) {
+			http.Error(w, "файл не найден", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "не удалось удалить: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "name": clean})
 }
 
 // handleDownload отдаёт один сохранённый файл на телефон (раздача ПК → телефон).
