@@ -62,6 +62,10 @@ class FlyFileApp
     static GlyphButton minButton, closeButton;
     static Label statusLabel, urlLabel, hintLabel, statusDot;
     static Label qrWait, pinLabel;
+    static TLabel barStatus, lblFolder, lblPort, lblPortHint;
+    static GlyphButton langButton;
+    static string runDest = "";
+    static int statusState = 0; // 0 — не запущен, 1 — запущен, 2 — остановлен, 3 — умер сам, 4 — подключились
     static DarkCheck pinCheckBox, autostartCheckBox, updateCheckBox;
     static PictureBox qrBox, barLogo;
     static TLabel versionLabel;
@@ -79,6 +83,11 @@ class FlyFileApp
     static bool pinEnabled;
     static bool autostartEnabled;
     static string appPin = "";
+
+    // Язык интерфейса: английский по умолчанию, переключение — кнопка в шапке.
+    static string lang = "en";
+    static bool IsRu() { return lang == "ru"; }
+    static string T(string ru, string en) { return IsRu() ? ru : en; }
 
     // Обновления: при запуске окна тихо спрашиваем GitHub Releases, есть новая
     // версия — показываем уведомление «Обновить / Отмена», по кнопке качаем
@@ -124,7 +133,8 @@ class FlyFileApp
         instanceMutex = new Mutex(true, "FlyFile.SingleInstance", out gotMutex);
         if (!gotMutex)
         {
-            MessageBox.Show("FlyFile уже запущен — посмотри на панели задач.", "FlyFile");
+            MessageBox.Show(T("FlyFile уже запущен — посмотри на панели задач.",
+                              "FlyFile is already running — check the taskbar."), "FlyFile");
             return;
         }
 
@@ -179,8 +189,8 @@ class FlyFileApp
         barTitle.AutoSize = true;
         titleBar.Controls.Add(barTitle);
 
-        var barStatus = new TLabel();
-        barStatus.Text = "· обмен файлами с телефоном";
+        barStatus = new TLabel();
+        barStatus.Text = T("· обмен файлами с телефоном", "· share files with your phone");
         barStatus.Font = F(9, FontStyle.Regular);
         barStatus.ForeColor = MUTED;
         barStatus.Location = new Point(S(128), S(17));
@@ -191,7 +201,7 @@ class FlyFileApp
         versionLabel.Text = "v" + FlyFileVersion.Version;
         versionLabel.Font = F(9, FontStyle.Regular);
         versionLabel.ForeColor = MUTED;
-        versionLabel.Location = new Point(S(330), S(17));
+        versionLabel.Location = new Point(S(322), S(17));
         versionLabel.AutoSize = true;
         titleBar.Controls.Add(versionLabel);
 
@@ -202,6 +212,11 @@ class FlyFileApp
         closeButton = new GlyphButton("✕", S(426), S(9));
         closeButton.Click += (s, e) => form.Close();
         titleBar.Controls.Add(closeButton);
+
+        // Переключатель языка: показывает текущий (EN/RU), по клику меняет язык.
+        langButton = new GlyphButton(lang == "en" ? "EN" : "RU", S(356), S(9));
+        langButton.Click += LangToggle;
+        titleBar.Controls.Add(langButton);
 
         // Перетаскивание окна за панель
         MouseEventHandler drag = (s, e) =>
@@ -223,8 +238,8 @@ class FlyFileApp
         card.BackColor = CARD;
         form.Controls.Add(card);
 
-        var lblFolder = new TLabel();
-        lblFolder.Text = "Папка сохранения";
+        lblFolder = new TLabel();
+        lblFolder.Text = T("Папка сохранения", "Save folder");
         lblFolder.Font = F(9, FontStyle.Regular);
         lblFolder.ForeColor = MUTED;
         lblFolder.Location = new Point(S(14), S(12));
@@ -238,14 +253,14 @@ class FlyFileApp
         folderField.Value = folder;
         card.Controls.Add(folderField);
 
-        browseButton = new ActionButton("Обзор…", S(334), S(32), S(80), S(32));
+        browseButton = new ActionButton(T("Обзор…", "Browse…"), S(334), S(32), S(80), S(32));
         browseButton.Ghost = true;
         browseButton.Font = F(9, FontStyle.Regular);
         browseButton.Click += BrowseClick;
         card.Controls.Add(browseButton);
 
-        var lblPort = new TLabel();
-        lblPort.Text = "Порт";
+        lblPort = new TLabel();
+        lblPort.Text = T("Порт", "Port");
         lblPort.Font = F(9, FontStyle.Regular);
         lblPort.ForeColor = MUTED;
         lblPort.Location = new Point(S(14), S(74));
@@ -259,8 +274,8 @@ class FlyFileApp
         portField.Value = port.ToString();
         card.Controls.Add(portField);
 
-        var lblPortHint = new TLabel();
-        lblPortHint.Text = "· телефон подключается по этому порту";
+        lblPortHint = new TLabel();
+        lblPortHint.Text = T("· телефон подключается по этому порту", "· phone connects on this port");
         lblPortHint.Font = F(9, FontStyle.Regular);
         lblPortHint.ForeColor = MUTED;
         lblPortHint.Location = new Point(S(162), S(98));
@@ -271,7 +286,7 @@ class FlyFileApp
         // В QR-код он уже встроен, так что сканер подхватит его сам.
         if (pinEnabled && appPin.Length == 0) appPin = GeneratePin();
         pinCheckBox = new DarkCheck();
-        pinCheckBox.Text = "Код подключения";
+        pinCheckBox.Text = T("Код подключения", "Connection code");
         pinCheckBox.Location = new Point(S(14), S(138));
         pinCheckBox.Checked = pinEnabled;
         pinCheckBox.CheckedChanged += PinToggle;
@@ -288,7 +303,7 @@ class FlyFileApp
 
         // — Автозапуск: сервер стартует вместе с Windows, без окна.
         autostartCheckBox = new DarkCheck();
-        autostartCheckBox.Text = "Автозапуск при входе в Windows";
+        autostartCheckBox.Text = T("Автозапуск при входе в Windows", "Start with Windows");
         autostartCheckBox.Location = new Point(S(14), S(170));
         autostartCheckBox.Checked = autostartEnabled;
         autostartCheckBox.CheckedChanged += AutostartToggle;
@@ -297,14 +312,14 @@ class FlyFileApp
         // — Обновления: при запуске окна спрашиваем GitHub Releases, есть новая
         // версия — показываем уведомление и по кнопке обновляемся.
         updateCheckBox = new DarkCheck();
-        updateCheckBox.Text = "Проверять обновления";
+        updateCheckBox.Text = T("Проверять обновления", "Check for updates");
         updateCheckBox.Location = new Point(S(14), S(202));
         updateCheckBox.Checked = updateCheckEnabled;
         updateCheckBox.CheckedChanged += UpdateToggle;
         card.Controls.Add(updateCheckBox);
 
         // — Запуск
-        runButton = new ActionButton("Запустить сервер", S(16), S(302), S(428), S(48));
+        runButton = new ActionButton(T("Запустить сервер", "Start server"), S(16), S(302), S(428), S(48));
         runButton.Font = F(11, FontStyle.Bold);
         runButton.Click += RunClick;
         form.Controls.Add(runButton);
@@ -323,7 +338,7 @@ class FlyFileApp
         statusLabel.ForeColor = MUTED;
         statusLabel.Location = new Point(S(32), S(358));
         statusLabel.Size = new Size(S(412), S(44));
-        statusLabel.Text = "Сервер не запущен.";
+        SetStatus();
         form.Controls.Add(statusLabel);
 
         // — QR-код в тихой рамке: белый код внутри — яркий объект момента
@@ -347,7 +362,7 @@ class FlyFileApp
         qrWait.Size = new Size(S(220), S(220));
         qrWait.Location = new Point(S(6), S(6));
         qrWait.TextAlign = ContentAlignment.MiddleCenter;
-        qrWait.Text = "Запусти сервер —\nздесь появится QR-код";
+        qrWait.Text = T("Запусти сервер —\nздесь появится QR-код", "Start the server —\nthe QR code appears here");
         qrFrame.Controls.Add(qrWait);
 
         urlLabel = new TLabel();
@@ -383,7 +398,8 @@ class FlyFileApp
         hintLabel.Location = new Point(S(16), S(674));
         hintLabel.Size = new Size(S(428), S(44)); // в две строки, чтобы текст не обрезался
         hintLabel.TextAlign = ContentAlignment.MiddleCenter;
-        hintLabel.Text = "Наведи камеру телефона на QR-код — страница откроется сама.\nКлик по ссылке копирует её.";
+        hintLabel.Text = T("Наведи камеру телефона на QR-код — страница откроется сама.\nКлик по ссылке копирует её.",
+                           "Point your phone camera at the QR code — the page opens by itself.\nClick the link to copy it.");
         form.Controls.Add(hintLabel);
 
 
@@ -479,6 +495,11 @@ class FlyFileApp
                     bool b;
                     if (bool.TryParse(lines[5].Trim(), out b)) updateCheckEnabled = b;
                 }
+                if (lines.Length >= 7)
+                {
+                    string l = lines[6].Trim();
+                    if (l == "ru" || l == "en") lang = l;
+                }
             }
         }
         catch { }
@@ -497,7 +518,8 @@ class FlyFileApp
                 pinEnabled.ToString(),
                 autostartEnabled.ToString(),
                 appPin,
-                updateCheckEnabled.ToString()
+                updateCheckEnabled.ToString(),
+                lang
             });
         }
         catch { }
@@ -514,7 +536,8 @@ class FlyFileApp
 
     static string PinLabelText()
     {
-        return "Код: " + appPin + " · введи его на телефоне";
+        return T("Код: " + appPin + " · введи его на телефоне",
+                 "Code: " + appPin + " · enter it on the phone");
     }
 
     // Включаем/выключаем код подключения.
@@ -553,6 +576,63 @@ class FlyFileApp
     {
         updateCheckEnabled = updateCheckBox.Checked;
         SaveSettings();
+    }
+
+    // Кнопка EN/RU в шапке: меняем язык, сохраняем выбор и перерисовываем надписи.
+    static void LangToggle(object sender, EventArgs e)
+    {
+        lang = IsRu() ? "en" : "ru";
+        SaveSettings();
+        ApplyLanguage();
+    }
+
+    // Все надписи под текущий язык (вызывается при переключении).
+    static void ApplyLanguage()
+    {
+        langButton.Text = IsRu() ? "RU" : "EN";
+        barStatus.Text = T("· обмен файлами с телефоном", "· share files with your phone");
+        lblFolder.Text = T("Папка сохранения", "Save folder");
+        browseButton.Text = T("Обзор…", "Browse…");
+        lblPort.Text = T("Порт", "Port");
+        lblPortHint.Text = T("· телефон подключается по этому порту", "· phone connects on this port");
+        pinCheckBox.Text = T("Код подключения", "Connection code");
+        pinLabel.Text = pinEnabled ? PinLabelText() : "";
+        autostartCheckBox.Text = T("Автозапуск при входе в Windows", "Start with Windows");
+        updateCheckBox.Text = T("Проверять обновления", "Check for updates");
+        runButton.Text = running ? T("Остановить сервер", "Stop server") : T("Запустить сервер", "Start server");
+        qrWait.Text = T("Запусти сервер —\nздесь появится QR-код", "Start the server —\nthe QR code appears here");
+        hintLabel.Text = T("Наведи камеру телефона на QR-код — страница откроется сама.\nКлик по ссылке копирует её.",
+                           "Point your phone camera at the QR code — the page opens by itself.\nClick the link to copy it.");
+        SetStatus();
+    }
+
+    // Статусная строка по состоянию сервера на текущем языке.
+    static void SetStatus()
+    {
+        switch (statusState)
+        {
+            case 1:
+                statusLabel.Text = pinEnabled
+                    ? T("Сервер запущен. Код: " + appPin + " · папка: " + runDest,
+                        "Server running. Code: " + appPin + " · folder: " + runDest)
+                    : T("Сервер запущен. Файлы сохраняются в: " + runDest,
+                        "Server running. Files are saved to: " + runDest);
+                break;
+            case 2:
+                statusLabel.Text = T("Сервер остановлен.", "Server stopped.");
+                break;
+            case 3:
+                statusLabel.Text = T("Сервер остановился. Проверь, не занят ли порт.",
+                                     "Server stopped. Check if the port is in use.");
+                break;
+            case 4:
+                statusLabel.Text = T("Сервер уже работал — подключились к нему.",
+                                     "Server was already running — connected to it.");
+                break;
+            default:
+                statusLabel.Text = T("Сервер не запущен.", "Server is not running.");
+                break;
+        }
     }
 
     // Сервер встроен в launcher как ресурс (csc /resource:FlyFileServer.exe,...).
@@ -650,7 +730,8 @@ class FlyFileApp
         int p;
         if (!int.TryParse(portField.Value.Trim(), out p) || p < 1 || p > 65535)
         {
-            MessageBox.Show(form, "Порт должен быть числом от 1 до 65535.", "FlyFile");
+            MessageBox.Show(form, T("Порт должен быть числом от 1 до 65535.",
+                                    "Port must be a number from 1 to 65535."), "FlyFile");
             return;
         }
         port = p;
@@ -658,14 +739,16 @@ class FlyFileApp
         string dest = folderField.Value.Trim();
         if (dest.Length == 0)
         {
-            MessageBox.Show(form, "Укажи папку для сохранения.", "FlyFile");
+            MessageBox.Show(form, T("Укажи папку для сохранения.",
+                                    "Choose a folder to save files."), "FlyFile");
             return;
         }
 
         string serverExe = GetServerExe();
         if (serverExe == null)
         {
-            MessageBox.Show(form, "Не удалось получить сервер FlyFile.", "FlyFile");
+            MessageBox.Show(form, T("Не удалось получить сервер FlyFile.",
+                                    "Could not get the FlyFile server."), "FlyFile");
             return;
         }
 
@@ -686,18 +769,19 @@ class FlyFileApp
         }
         catch (Exception ex)
         {
-            MessageBox.Show(form, "Не удалось запустить сервер: " + ex.Message, "FlyFile");
+            MessageBox.Show(form, T("Не удалось запустить сервер: " + ex.Message,
+                                    "Could not start the server: " + ex.Message), "FlyFile");
             return;
         }
 
         running = true;
-        runButton.Text = "Остановить сервер";
+        runDest = dest;
+        statusState = 1;
+        runButton.Text = T("Остановить сервер", "Stop server");
         folderField.Enabled = false;
         portField.Enabled = false;
         browseButton.Enabled = false;
-        statusLabel.Text = pinEnabled
-            ? "Сервер запущен. Код: " + appPin + " · папка: " + dest
-            : "Сервер запущен. Файлы сохраняются в: " + dest;
+        SetStatus();
         statusDot.ForeColor = ACCENT_LIGHT;
         qrWait.Visible = false;
         SaveSettings();
@@ -715,11 +799,12 @@ class FlyFileApp
         catch { }
         server = null;
         running = false;
-        runButton.Text = "Запустить сервер";
+        statusState = 2;
+        runButton.Text = T("Запустить сервер", "Start server");
         folderField.Enabled = true;
         portField.Enabled = true;
         browseButton.Enabled = true;
-        statusLabel.Text = "Сервер остановлен.";
+        SetStatus();
         statusDot.ForeColor = MUTED;
         urlLabel.Text = "";
         lastQrUrl = "";
@@ -748,12 +833,14 @@ class FlyFileApp
             if (procs.Length == 0) return; // сам сервер не найден — не считаем это своим
             server = procs[0]; // хендл, чтобы кнопка «Остановить» сработала
             running = true;
-            runButton.Text = "Остановить сервер";
+            runDest = folderField.Value.Trim();
+            statusState = 4;
+            runButton.Text = T("Остановить сервер", "Stop server");
             folderField.Enabled = false;
             portField.Enabled = false;
             browseButton.Enabled = false;
             statusDot.ForeColor = ACCENT_LIGHT;
-            statusLabel.Text = "Сервер уже работал — подключились к нему.";
+            SetStatus();
             qrWait.Visible = false;
             refreshTimer.Start();
             RefreshTick(null, null);
@@ -770,7 +857,8 @@ class FlyFileApp
         {
             // Сервер сам умер (например, порт занят) — возвращаем окно в исходное состояние.
             StopServer();
-            statusLabel.Text = "Сервер остановился. Проверь, не занят ли порт.";
+            statusState = 3;
+            SetStatus();
             return;
         }
         if (refreshInFlight) return; // предыдущий опрос ещё идёт — пропускаем тик
@@ -907,7 +995,8 @@ class FlyFileApp
     static void OfferUpdate()
     {
         DialogResult r = MessageBox.Show(form,
-            "Доступна версия FlyFile " + updateVersion + ".\nОбновить сейчас?",
+            T("Доступна версия FlyFile " + updateVersion + ".\nОбновить сейчас?",
+              "FlyFile " + updateVersion + " is available.\nUpdate now?"),
             "FlyFile", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
         if (r != DialogResult.Yes) return;
         var worker = new Thread(() => DownloadAndUpdate());
@@ -920,7 +1009,7 @@ class FlyFileApp
         string tmp = Path.Combine(Path.GetTempPath(), "FlyFile-update.exe");
         try
         {
-            SetStatus("Скачивание обновления…");
+            SetStatus(T("Скачивание обновления…", "Downloading update…"));
             var req = (HttpWebRequest)HttpWebRequest.Create(updateUrl);
             req.Timeout = 300000;
             req.UserAgent = "FlyFile " + FlyFileVersion.Version;
@@ -942,7 +1031,8 @@ class FlyFileApp
                         if (shown != lastPct)
                         {
                             lastPct = shown;
-                            SetStatus("Скачивание обновления… " + shown + "%");
+                            SetStatus(T("Скачивание обновления… " + shown + "%",
+                                       "Downloading update… " + shown + "%"));
                         }
                     }
                 }
@@ -952,7 +1042,8 @@ class FlyFileApp
         catch
         {
             try { File.Delete(tmp); } catch { }
-            SetStatus("Не удалось скачать обновление — попробуй позже.");
+            SetStatus(T("Не удалось скачать обновление — попробуй позже.",
+                        "Could not download the update — try later."));
         }
     }
 
