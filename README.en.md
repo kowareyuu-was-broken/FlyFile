@@ -1,6 +1,6 @@
 # FlyFile
 
-> Language: **English** | [Русский](README.md)
+**Languages:** [Русский](README.md) | [English](README.en.md)
 
 Transfer files, photos and videos between your phone and your PC over your local network (Wi-Fi) — both ways: phone → PC and PC → phone. No internet needed — everything stays inside your home network.
 
