@@ -1,3 +1,6 @@
+<details open>
+<summary><b>🇷🇺 Русский</b></summary>
+
 # FlyFile
 
 Обмен файлами, фото и видео между телефоном и компьютером по локальной Wi-Fi-сети — в обе стороны. Интернет не нужен: всё происходит внутри вашей домашней сети.
@@ -70,9 +73,12 @@ csc.exe /nologo /target:exe /out:inject_manifest.exe inject_manifest.cs
 - [Telegram-канал](https://t.me/kowareyuuwasbroken) — новости и обновления;
 - лицензия MIT — см. [LICENSE](LICENSE).
 
----
+</details>
 
-# FlyFile (English)
+<details>
+<summary><b>🇬🇧 English</b></summary>
+
+# FlyFile
 
 Share files, photos and videos between your phone and your PC over your local Wi-Fi network — in both directions. No internet needed: everything stays inside your home network.
 
@@ -143,3 +149,5 @@ Ready builds are published automatically on `v*` tags via GitHub Actions.
 - [DonationAlerts](https://www.donationalerts.com/r/kowareyuu) — support the project;
 - [Telegram channel](https://t.me/kowareyuuwasbroken) — news and updates;
 - MIT license — see [LICENSE](LICENSE).
+
+</details>
