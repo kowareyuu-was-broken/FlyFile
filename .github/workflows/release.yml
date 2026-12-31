@@ -1,9 +1,12 @@
-# Релиз FlyFile: по тегу v* собираем сервер (Go) и окно (csc) и выкладываем
-# оба exe + контрольные суммы в GitHub Release.
+# Релиз FlyFile: по тегу v* собираем единый exe (сервер встроен в ресурс окна),
+# иконку и контрольные суммы, выкладываем всё в GitHub Release.
 #
 # Окно собирается «вручную»: csc.exe из .NET Framework (он есть на каждом
 # runner), иконка — через готовый flyfile.res, DPI-манифест — инжектором
 # inject_manifest.cs (rc.exe не умеет встраивать манифест так, как нужно).
+# Версию для launcher-а генерируем из тега (version.cs), чтобы «v» в заголовке
+# и сравнение версий совпадали с релизом. FlyFileServer.exe собираем для
+# смоук-теста, но в релиз не выкладываем — пользователю нужен один exe.
 name: Release
 
 on:
@@ -31,11 +34,13 @@ jobs:
       - name: Build server
         run: go build -trimpath -ldflags "-s -w" -o FlyFileServer.exe .
 
-      - name: Build launcher (csc + icon + DPI manifest)
+      - name: Build launcher (csc + icon + DPI manifest + embedded server)
         shell: pwsh
         run: |
+          $version = "${{ github.ref_name }}" -replace '^v', ''
+          Set-Content version.cs "static class FlyFileVersion { public const string Version = `"$version`"; }"
           $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          & $csc /nologo /target:winexe /out:FlyFile.exe /r:System.dll /r:System.Drawing.dll /win32res:flyfile.res launcher.cs
+          & $csc /nologo /target:winexe /out:FlyFile.exe /r:System.dll /r:System.Drawing.dll /win32res:flyfile.res /resource:FlyFileServer.exe,FlyFileServer.exe version.cs launcher.cs
           if ($LASTEXITCODE -ne 0) { throw "csc failed: $LASTEXITCODE" }
           & $csc /nologo /target:exe /out:inject_manifest.exe inject_manifest.cs
           if ($LASTEXITCODE -ne 0) { throw "injector build failed: $LASTEXITCODE" }
@@ -49,7 +54,7 @@ jobs:
       - name: Checksums
         shell: pwsh
         run: |
-          Get-FileHash FlyFileServer.exe, FlyFile.exe -Algorithm SHA256 |
+          Get-FileHash FlyFile.exe -Algorithm SHA256 |
             ForEach-Object { "{0}  {1}" -f $_.Hash, (Split-Path $_.Path -Leaf) } |
             Set-Content checksums.txt
 
@@ -57,7 +62,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            FlyFileServer.exe
             FlyFile.exe
             flyfile.ico
             checksums.txt

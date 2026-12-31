@@ -6,6 +6,8 @@ Transfer files, photos and videos between your phone and your PC over your local
 
 Stack: a Go server (Windows) + a C# (WinForms) control window + a web page in the phone's browser. The same server works from an iPhone — the client doesn't change.
 
+One exe: the server is embedded inside the control window (extracted to a temp folder at startup) — no separate server to download or run.
+
 ## Features
 
 - any file types and any size (videos are not split);
@@ -23,27 +25,32 @@ Stack: a Go server (Windows) + a C# (WinForms) control window + a web page in th
 - the list of already-saved files is right on the page;
 - Windows window: folder choice, port, connection code, autostart, start/stop, QR code with the address;
 - autostart with Windows (a checkbox in the window); if the server is already running, the window connects to it instead of starting a second one on the same port;
-- protection against two copies of the window: the second one immediately reports that FlyFile is already running.
+- protection against two copies of the window: the second one immediately reports that FlyFile is already running;
+- update check: on startup the window quietly asks GitHub Releases; if a newer version is out — an "Update / Cancel" notification, and on the button the new exe is downloaded in the background and replaces itself; can be disabled in settings.
 
 ## Quick start (ready build)
 
-1. Copy the folder with `FlyFile.exe` and `FlyFileServer.exe` to your PC — no installation needed.
+1. Download `FlyFile.exe` from GitHub Releases — one file, the server is already inside, no installation needed.
 2. Run `FlyFile.exe`.
 3. Use "Browse…" to pick a folder for the files (default `Documents\FlyFile`).
-4. Optionally tick "Connection code" (a 4-digit code is generated and automatically embedded into the QR) and "Autostart on Windows login".
+4. Optionally tick "Connection code" (a 4-digit code is generated and automatically embedded into the QR), "Autostart on Windows login", and "Check for updates" (enabled by default).
 5. Click "Start server" — the window shows the address and the **QR code**.
 6. If Windows asks about the firewall — **allow** access.
 
 Closing the window automatically stops the server.
 
+## Updates
+
+On startup FlyFile quietly asks GitHub Releases. If a newer version is out — an "Update / Cancel" notification appears. On "Update" the new exe is downloaded in the background (progress shown in the status line) and replaces itself, then starts again. The server is embedded in the same exe, so it updates together with the window. You can turn the check off with the "Check for updates" checkbox.
+
 ## Running without the window (console)
 
 ```powershell
-.\FlyFileServer.exe                     # port 8765, folder ~\Documents\FlyFile, no code
-.\FlyFileServer.exe -port 9000          # another port
-.\FlyFileServer.exe -dest D:\drops      # another save folder
-.\FlyFileServer.exe -pin 4821           # require a 4-digit code on connect
-.\FlyFileServer.exe -maxmb 500          # upload size limit in MB (0 = no limit)
+.\FlyFile.exe --server                     # port 8765, folder ~\Documents\FlyFile, no code
+.\FlyFile.exe --server -port 9000          # another port
+.\FlyFile.exe --server -dest D:\drops      # another save folder
+.\FlyFile.exe --server -pin 4821           # require a 4-digit code on connect
+.\FlyFile.exe --server -maxmb 500          # upload size limit in MB (0 = no limit)
 # the code can also be passed without an argument: $env:FLYFILE_PIN = '4821' (the window does the same)
 ```
 
@@ -65,16 +72,18 @@ You need: Go 1.27 or newer (see `go.mod`), the Windows SDK (`rc.exe`) and the C#
 # server
 go build -trimpath -ldflags "-s -w" -o FlyFileServer.exe .
 
-# window: icon + embedded manifest
+# window: icon + manifest + server as an embedded resource
 rc.exe /nologo /fo flyfile.res flyfile.rc
-csc.exe /nologo /target:winexe /out:FlyFile.exe /r:System.dll /r:System.Drawing.dll /win32res:flyfile.res launcher.cs
+csc.exe /nologo /target:winexe /out:FlyFile.exe /r:System.dll /r:System.Drawing.dll /win32res:flyfile.res /resource:FlyFileServer.exe,FlyFileServer.exe version.cs launcher.cs
 csc.exe /nologo /target:exe /out:inject_manifest.exe inject_manifest.cs
 .\inject_manifest.exe FlyFile.exe flyfile.manifest
 ```
 
+`version.cs` is the window version for the title bar and GitHub comparison; releases regenerate it from the tag (`v1.2.0` → `1.2.0`) in CI.
+
 `flyfile.ico` can be regenerated from `makeicon.cs` (the logo: a rounded blue badge with a white arrow).
 
-Ready builds are published automatically: `.github/workflows/release.yml` on a `v*` tag runs `go vet` + `go test`, builds both exes, runs smoke tests and publishes them to GitHub Releases (together with `flyfile.ico`).
+Ready builds are published automatically: `.github/workflows/release.yml` on a `v*` tag runs `go vet` + `go test`, builds the single exe (server embedded as a resource), runs smoke tests and publishes it to GitHub Releases (together with `flyfile.ico` and checksums).
 
 ## Project structure
 
@@ -83,6 +92,7 @@ FlyFile/
 ├── main.go              # Go server: upload, download, QR, list, code
 ├── main_test.go         # unit tests: safeName, uniquePath, pagination, deletion
 ├── launcher.cs          # control window (C# WinForms, no dependencies)
+├── version.cs           # window version (CI updates from the tag at build time)
 ├── web/index.html       # page for the phone
 ├── flyfile.ico          # logo icon (several sizes)
 ├── flyfile.rc           # resource script (icon)

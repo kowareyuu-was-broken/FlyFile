@@ -15,6 +15,7 @@ using System.Net;
 using System.Text;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
+using System.Reflection;
 using System.Threading;
 using Microsoft.Win32;
 
@@ -61,8 +62,9 @@ class FlyFileApp
     static GlyphButton minButton, closeButton;
     static Label statusLabel, urlLabel, hintLabel, statusDot;
     static Label qrWait, pinLabel;
-    static DarkCheck pinCheckBox, autostartCheckBox;
+    static DarkCheck pinCheckBox, autostartCheckBox, updateCheckBox;
     static PictureBox qrBox, barLogo;
+    static TLabel versionLabel;
     static System.Windows.Forms.Timer refreshTimer, flashTimer;
 
     // Сервер
@@ -78,6 +80,15 @@ class FlyFileApp
     static bool autostartEnabled;
     static string appPin = "";
 
+    // Обновления: при запуске окна тихо спрашиваем GitHub Releases, есть новая
+    // версия — показываем уведомление «Обновить / Отмена», по кнопке качаем
+    // свежий FlyFile.exe и подменяем себя (сервер встроен в тот же exe).
+    static bool updateCheckEnabled = true;
+    static string updateVersion = "";   // найденная версия (пусто = обновлений нет)
+    static string updateUrl = "";       // browser_download_url нового FlyFile.exe
+    static volatile bool updateOffered; // уведомление уже показано — не спамим
+    static int lastPct = -1;            // прогресс скачивания (для подписи «N%»)
+
     // Защита от двух копий окна и от наложения опросов
     static Mutex instanceMutex;
     static volatile bool refreshInFlight;
@@ -90,8 +101,18 @@ class FlyFileApp
 
         ReadSettings();
 
+        // Один exe: сервер встроен в ресурс launcher-а и распаковывается во временную
+        // папку. Режим консоли: FlyFile.exe --server [-port N -dest D -pin 1234] —
+        // сервер работает в фоне, окно не показываем (как раньше FlyFileServer.exe).
+        string[] args = Environment.GetCommandLineArgs();
+        if (args.Length > 1 && args[1] == "--server")
+        {
+            RunServerConsole(args);
+            return;
+        }
+
         // Тихий режим автозапуска: сервер в фон, без окна и без интерфейса.
-        foreach (string arg in Environment.GetCommandLineArgs())
+        foreach (string arg in args)
             if (arg == "--autostart")
             {
                 StartServerSilent();
@@ -118,7 +139,7 @@ class FlyFileApp
         form = new FlyForm();
         form.Text = "FlyFile";
         form.FormBorderStyle = FormBorderStyle.None; // системную рамку заменяем своей панелью
-        form.ClientSize = new Size(S(460), S(746)); // выше: в карточке теперь 4 настройки
+        form.ClientSize = new Size(S(460), S(770)); // выше: в карточке теперь 5 настроек
         form.StartPosition = FormStartPosition.CenterScreen;
         form.BackColor = BG;
 
@@ -166,6 +187,14 @@ class FlyFileApp
         barStatus.AutoSize = true;
         titleBar.Controls.Add(barStatus);
 
+        versionLabel = new TLabel();
+        versionLabel.Text = "v" + FlyFileVersion.Version;
+        versionLabel.Font = F(9, FontStyle.Regular);
+        versionLabel.ForeColor = MUTED;
+        versionLabel.Location = new Point(S(330), S(17));
+        versionLabel.AutoSize = true;
+        titleBar.Controls.Add(versionLabel);
+
         minButton = new GlyphButton("—", S(392), S(9));
         minButton.Click += (s, e) => form.WindowState = FormWindowState.Minimized;
         titleBar.Controls.Add(minButton);
@@ -185,11 +214,12 @@ class FlyFileApp
         barLogo.MouseDown += drag;
         barTitle.MouseDown += drag;
         barStatus.MouseDown += drag;
+        versionLabel.MouseDown += drag;
 
-        // — Карточка настроек: папка, порт, код подключения, автозапуск
+        // — Карточка настроек: папка, порт, код подключения, автозапуск, обновления
         var card = new CardPanel();
         card.Location = new Point(S(16), S(66));
-        card.Size = new Size(S(428), S(200));
+        card.Size = new Size(S(428), S(224));
         card.BackColor = CARD;
         form.Controls.Add(card);
 
@@ -264,8 +294,17 @@ class FlyFileApp
         autostartCheckBox.CheckedChanged += AutostartToggle;
         card.Controls.Add(autostartCheckBox);
 
+        // — Обновления: при запуске окна спрашиваем GitHub Releases, есть новая
+        // версия — показываем уведомление и по кнопке обновляемся.
+        updateCheckBox = new DarkCheck();
+        updateCheckBox.Text = "Проверять обновления";
+        updateCheckBox.Location = new Point(S(14), S(202));
+        updateCheckBox.Checked = updateCheckEnabled;
+        updateCheckBox.CheckedChanged += UpdateToggle;
+        card.Controls.Add(updateCheckBox);
+
         // — Запуск
-        runButton = new ActionButton("Запустить сервер", S(16), S(278), S(428), S(48));
+        runButton = new ActionButton("Запустить сервер", S(16), S(302), S(428), S(48));
         runButton.Font = F(11, FontStyle.Bold);
         runButton.Click += RunClick;
         form.Controls.Add(runButton);
@@ -275,21 +314,21 @@ class FlyFileApp
         statusDot.Text = "●";
         statusDot.Font = F(9, FontStyle.Regular);
         statusDot.ForeColor = MUTED;
-        statusDot.Location = new Point(S(16), S(338));
+        statusDot.Location = new Point(S(16), S(362));
         statusDot.AutoSize = true;
         form.Controls.Add(statusDot);
 
         statusLabel = new TLabel();
         statusLabel.Font = F(9, FontStyle.Regular);
         statusLabel.ForeColor = MUTED;
-        statusLabel.Location = new Point(S(32), S(334));
+        statusLabel.Location = new Point(S(32), S(358));
         statusLabel.Size = new Size(S(412), S(44));
         statusLabel.Text = "Сервер не запущен.";
         form.Controls.Add(statusLabel);
 
         // — QR-код в тихой рамке: белый код внутри — яркий объект момента
         var qrFrame = new CardPanel();
-        qrFrame.Location = new Point(S(114), S(384));
+        qrFrame.Location = new Point(S(114), S(408));
         qrFrame.Size = new Size(S(232), S(232));
         qrFrame.BackColor = PANEL;
         form.Controls.Add(qrFrame);
@@ -314,7 +353,7 @@ class FlyFileApp
         urlLabel = new TLabel();
         urlLabel.Font = F(9, FontStyle.Regular);
         urlLabel.ForeColor = TEXT;
-        urlLabel.Location = new Point(S(16), S(622));
+        urlLabel.Location = new Point(S(16), S(646));
         urlLabel.Size = new Size(S(428), S(26));
         urlLabel.TextAlign = ContentAlignment.MiddleCenter;
         urlLabel.Text = "";
@@ -341,7 +380,7 @@ class FlyFileApp
         hintLabel = new TLabel();
         hintLabel.Font = F(9, FontStyle.Regular);
         hintLabel.ForeColor = MUTED;
-        hintLabel.Location = new Point(S(16), S(650));
+        hintLabel.Location = new Point(S(16), S(674));
         hintLabel.Size = new Size(S(428), S(44)); // в две строки, чтобы текст не обрезался
         hintLabel.TextAlign = ContentAlignment.MiddleCenter;
         hintLabel.Text = "Наведи камеру телефона на QR-код — страница откроется сама.\nКлик по ссылке копирует её.";
@@ -351,6 +390,10 @@ class FlyFileApp
         refreshTimer = new System.Windows.Forms.Timer();
         refreshTimer.Interval = 2000;
         refreshTimer.Tick += RefreshTick;
+
+        // Проверка обновлений — когда окно уже показано (handle создан,
+        // BeginInvoke работает); сама проверка идёт в фоновом потоке.
+        form.Shown += (s, e) => CheckForUpdate();
 
         form.FormClosing += FormClosing;
     }
@@ -431,12 +474,17 @@ class FlyFileApp
                     if (bool.TryParse(lines[3].Trim(), out b)) autostartEnabled = b;
                 }
                 if (lines.Length >= 5) appPin = lines[4].Trim();
+                if (lines.Length >= 6)
+                {
+                    bool b;
+                    if (bool.TryParse(lines[5].Trim(), out b)) updateCheckEnabled = b;
+                }
             }
         }
         catch { }
     }
 
-    // Формат: папка / порт / код вкл / автозапуск вкл / сам код.
+    // Формат: папка / порт / код вкл / автозапуск вкл / сам код / обновления вкл.
     static void SaveSettings()
     {
         try
@@ -448,7 +496,8 @@ class FlyFileApp
                 portField.Value.Trim(),
                 pinEnabled.ToString(),
                 autostartEnabled.ToString(),
-                appPin
+                appPin,
+                updateCheckEnabled.ToString()
             });
         }
         catch { }
@@ -499,11 +548,48 @@ class FlyFileApp
         SaveSettings();
     }
 
+    // Обновления: галочку сохраняем; выключил — проверка просто не запускается.
+    static void UpdateToggle(object sender, EventArgs e)
+    {
+        updateCheckEnabled = updateCheckBox.Checked;
+        SaveSettings();
+    }
+
+    // Сервер встроен в launcher как ресурс (csc /resource:FlyFileServer.exe,...).
+    // Распаковываем его во временную папку по версии: каждая версия в своей
+    // папке, поэтому запущенный старый сервер не блокирует новый файл.
+    // Если ресурса нет (локальная сборка без встраивания) — берём внешний
+    // FlyFileServer.exe рядом с launcher-ом.
+    static string GetServerExe()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "FlyFile", FlyFileVersion.Version);
+        try
+        {
+            using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("FlyFileServer.exe"))
+            if (s != null)
+            {
+                Directory.CreateDirectory(dir);
+                string path = Path.Combine(dir, "FlyFileServer.exe");
+                using (FileStream f = File.Create(path)) s.CopyTo(f);
+                return path;
+            }
+        }
+        catch
+        {
+            // путь занят запущенным сервером той же версии — файл там уже есть,
+            // и он тот же exe; используем его, а не падаем
+            string path = Path.Combine(dir, "FlyFileServer.exe");
+            if (File.Exists(path)) return path;
+        }
+        string ext = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FlyFileServer.exe");
+        return File.Exists(ext) ? ext : null;
+    }
+
     // Тихий запуск сервера без окна — для режима --autostart.
     static void StartServerSilent()
     {
-        string serverExe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FlyFileServer.exe");
-        if (!File.Exists(serverExe)) return;
+        string serverExe = GetServerExe();
+        if (serverExe == null) return;
         if (pinEnabled && appPin.Length == 0) appPin = GeneratePin();
 
         var psi = new System.Diagnostics.ProcessStartInfo();
@@ -516,6 +602,28 @@ class FlyFileApp
         psi.CreateNoWindow = true;
         try { System.Diagnostics.Process.Start(psi); }
         catch { }
+    }
+
+    // Режим консоли: FlyFile.exe --server [-port N -dest D -pin 1234] — сервер
+    // в фоне, без окна; аргументы проходят как было у FlyFileServer.exe.
+    static void RunServerConsole(string[] args)
+    {
+        string serverExe = GetServerExe();
+        if (serverExe == null) return;
+        var psi = new System.Diagnostics.ProcessStartInfo();
+        psi.FileName = serverExe;
+        psi.Arguments = string.Join(" ", args, 2, args.Length - 2);
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        try
+        {
+            using (var p = System.Diagnostics.Process.Start(psi))
+            {
+                p.WaitForExit();
+                Environment.Exit(p.ExitCode);
+            }
+        }
+        catch { Environment.Exit(1); }
     }
 
     static void BrowseClick(object sender, EventArgs e)
@@ -554,10 +662,10 @@ class FlyFileApp
             return;
         }
 
-        string serverExe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FlyFileServer.exe");
-        if (!File.Exists(serverExe))
+        string serverExe = GetServerExe();
+        if (serverExe == null)
         {
-            MessageBox.Show(form, "Рядом с FlyFile.exe должен лежать FlyFileServer.exe.", "FlyFile");
+            MessageBox.Show(form, "Не удалось получить сервер FlyFile.", "FlyFile");
             return;
         }
 
@@ -751,6 +859,160 @@ class FlyFileApp
         int end = json.IndexOf("\"", start);
         if (end < 0) return "";
         return json.Substring(start, end - start);
+    }
+
+    // — Обновления через GitHub Releases API
+    //
+    // Тихо спрашиваем последний релиз (фоновый поток, окно не блокируем). Если
+    // тег новее нашей версии — показываем уведомление «Обновить / Отмена»; по
+    // кнопке качаем новый FlyFile.exe и подменяем себя скриптом-помощником
+    // (exe нельзя перезаписать во время работы — скрипт дожидаётся выхода и
+    // запускает заново). Сеть недоступна / API лимит — молча пропускаем.
+
+    static void CheckForUpdate()
+    {
+        if (!updateCheckEnabled || updateOffered) return;
+        var worker = new Thread(() =>
+        {
+            try
+            {
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                var req = (HttpWebRequest)HttpWebRequest.Create(
+                    "https://api.github.com/repos/kowareyuu-was-broken/FlyFile/releases/latest");
+                req.Timeout = 5000;
+                req.UserAgent = "FlyFile " + FlyFileVersion.Version;
+                string json;
+                using (var resp = req.GetResponse())
+                using (var reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    json = reader.ReadToEnd();
+
+                string tag = ExtractJsonString(json, "tag_name");
+                if (tag.Length == 0) return;
+                string latest = tag.StartsWith("v") ? tag.Substring(1) : tag;
+                if (!IsNewer(latest, FlyFileVersion.Version)) return;
+
+                updateVersion = latest;
+                updateUrl = ExtractAssetUrl(json, "FlyFile.exe");
+                if (updateUrl.Length == 0) return; // в релизе нет exe — обновляться нечем
+                updateOffered = true;
+                try { form.BeginInvoke(new Action(() => OfferUpdate())); }
+                catch { } // окно успело закрыться — уведомление не показано
+            }
+            catch { } // сети нет / лимит API — пропускаем проверку
+        });
+        worker.IsBackground = true;
+        worker.Start();
+    }
+
+    static void OfferUpdate()
+    {
+        DialogResult r = MessageBox.Show(form,
+            "Доступна версия FlyFile " + updateVersion + ".\nОбновить сейчас?",
+            "FlyFile", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+        if (r != DialogResult.Yes) return;
+        var worker = new Thread(() => DownloadAndUpdate());
+        worker.IsBackground = true;
+        worker.Start();
+    }
+
+    static void DownloadAndUpdate()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), "FlyFile-update.exe");
+        try
+        {
+            SetStatus("Скачивание обновления…");
+            var req = (HttpWebRequest)HttpWebRequest.Create(updateUrl);
+            req.Timeout = 300000;
+            req.UserAgent = "FlyFile " + FlyFileVersion.Version;
+            using (var resp = req.GetResponse())
+            using (Stream inStream = resp.GetResponseStream())
+            using (FileStream outStream = File.Create(tmp))
+            {
+                byte[] buf = new byte[64 * 1024];
+                long total = resp.ContentLength;
+                long got = 0;
+                int n;
+                while ((n = inStream.Read(buf, 0, buf.Length)) > 0)
+                {
+                    outStream.Write(buf, 0, n);
+                    got += n;
+                    if (total > 0)
+                    {
+                        int shown = (int)(got * 100 / total);
+                        if (shown != lastPct)
+                        {
+                            lastPct = shown;
+                            SetStatus("Скачивание обновления… " + shown + "%");
+                        }
+                    }
+                }
+            }
+            StartUpdateHelper(tmp);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch { }
+            SetStatus("Не удалось скачать обновление — попробуй позже.");
+        }
+    }
+
+    // exe нельзя перезаписать, пока он работает: скрипт-помощник дожидаётся
+    // выхода launcher-а, копирует новый файл на место и запускает его заново.
+    // Если копирование не удалось (нет прав) — старый exe на месте, запускаем его:
+    // приложение не исчезает.
+    static void StartUpdateHelper(string newExe)
+    {
+        if (running) StopServer(); // старый сервер останавливаем: новый поднимет свой
+        string self = Application.ExecutablePath;
+        string script = Path.Combine(Path.GetTempPath(), "FlyFile-update.cmd");
+        File.WriteAllText(script,
+            "@echo off\r\n" +
+            "taskkill /pid " + System.Diagnostics.Process.GetCurrentProcess().Id + " /f >nul 2>&1\r\n" +
+            "copy /y \"" + newExe + "\" \"" + self + "\" >nul 2>&1\r\n" +
+            "start \"\" \"" + self + "\"\r\n");
+        var psi = new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c \"" + script + "\"");
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        try { System.Diagnostics.Process.Start(psi); }
+        catch { }
+        Environment.Exit(0);
+    }
+
+    // Обновляем подпись в статусной строке из фонового потока.
+    static void SetStatus(string text)
+    {
+        try { form.BeginInvoke(new Action(() => { statusLabel.Text = text; })); }
+        catch { }
+    }
+
+    // Сравниваем версии по числовым частям: 1.0.1 > 1.0.0, 1.10 > 1.9.
+    static bool IsNewer(string latest, string current)
+    {
+        string[] a = latest.Split('.');
+        string[] b = current.Split('.');
+        int n = Math.Max(a.Length, b.Length);
+        for (int i = 0; i < n; i++)
+        {
+            int x = i < a.Length ? ParseVersionPart(a[i]) : 0;
+            int y = i < b.Length ? ParseVersionPart(b[i]) : 0;
+            if (x != y) return x > y;
+        }
+        return false;
+    }
+
+    static int ParseVersionPart(string s)
+    {
+        int v;
+        return int.TryParse(s, out v) ? v : 0;
+    }
+
+    // Достаём browser_download_url ассета с именем name (JSON парсер не нужен —
+    // вытаскиваем подстроку после имени ассета).
+    static string ExtractAssetUrl(string json, string name)
+    {
+        int idx = json.IndexOf("\"name\":\"" + name + "\"");
+        if (idx < 0) return "";
+        return ExtractJsonString(json.Substring(idx), "browser_download_url");
     }
 
     static void FormClosing(object sender, FormClosingEventArgs e)
