@@ -63,5 +63,4 @@ jobs:
         with:
           files: |
             FlyFile.exe
-            flyfile.ico
             checksums.txt
