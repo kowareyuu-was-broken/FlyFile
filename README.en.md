@@ -105,11 +105,6 @@ FlyFile/
 └── logo.svg             # vector logo
 ```
 
-## Roadmap
-
-- folders on upload (choice of "where to put");
-- native Android client (and iOS, if desired).
-
 ## Support
 
 - [DonationAlerts](https://www.donationalerts.com/r/kowareyuu) — support the project;
