@@ -1,137 +1,145 @@
 # FlyFile
 
-**Языки:** [Русский](README.md) | [English](README.en.md)
+Обмен файлами, фото и видео между телефоном и компьютером по локальной Wi-Fi-сети — в обе стороны. Интернет не нужен: всё происходит внутри вашей домашней сети.
 
-Перекидывание файлов, фото и видео между телефоном и ПК по локальной сети (Wi-Fi) —
-в обе стороны: с телефона на ПК и с ПК на телефон.
-Никакого интернета — всё работает внутри твоей домашней сети.
+Телефон работает через обычный браузер: отсканируйте QR-код — и страница загрузки открыта. Отдельное приложение не нужно, тот же сервер работает и с iPhone.
 
-Стек: Go-сервер (Windows) + окно управления на C# (WinForms) + веб-страница в браузере телефона.
-Тот же сервер открывается и с iPhone — клиент не меняется.
-
-Один exe: сервер встроен внутрь окна управления (распаковывается во временную папку при
-запуске) — отдельный сервер скачивать и запускать не нужно.
+Всё в одном файле `FlyFile.exe`: сервер встроен внутрь окна управления, ничего устанавливать не нужно.
 
 ## Возможности
 
-- любые типы файлов и любой размер (видео не режутся);
-- QR-код для быстрого подключения телефона;
-- код подключения (PIN): все запросы требуют 4-значный код — чужие в сети не подключатся;
-  после 5 неудачных попыток с одного IP доступ блокируется на минуту;
-- лимит размера загрузки: `-maxmb N` (0 = без лимита), слишком большой файл отклоняется;
-- очередь загрузки на телефоне: файлы идут по одному, каждый можно отменить;
-- страховка от затыка: если прогресса нет 30 секунд, передача обрывается с предложением повторить;
-- скачивание с ПК на телефон: кнопка «⬇ скачать» у каждого сохранённого файла;
-- удаление файла прямо со страницы: кнопка «удалить» у каждого сохранённого файла;
-- список сохранённых файлов выдаётся порциями: по 50 за раз, кнопка «показать ещё» подгружает следующие;
-- дубликаты автоматически получают имя `файл (1).jpg`, `файл (2).jpg` и т.д.;
-- имена файлов очищаются от путей и запрещённых символов (защита от `../../`),
-  длинные имена обрезаются посимвольно — кириллица не рвётся посреди буквы;
-- атомарная запись: файл сначала пишется во временный `.part`, потом переименовывается;
-  недокачанные `.part` от прошлых запусков удаляются при старте сервера;
-- список уже сохранённых файлов прямо на странице;
-- окно Windows: выбор папки, порт, код подключения, автозапуск, запуск/остановка, QR-код с адресом;
-- автозапуск вместе с Windows (галочка в окне); если сервер уже работает, окно подключается к нему, а не запускает второй на том же порту;
-- Защита от двух копий окна: вторая сразу сообщает, что FlyFile уже запущен;
-- проверка обновлений: при запуске окно тихо спрашивает GitHub Releases; если вышла новая версия — уведомление «Обновить / Отмена», по кнопке новый exe скачивается в фоне и подменяет себя сам; проверку можно выключить в настройках.
+- любые файлы любого размера — видео не режутся на части;
+- QR-код с адресом: навёл камеру — страница открыта на телефоне;
+- код подключения (PIN): чужие в сети не подключатся;
+- очередь загрузки: прогресс у каждого файла, любой можно отменить;
+- скачивание файлов с компьютера на телефон;
+- сохранённые файлы видны прямо на странице — лишнее можно удалить;
+- автозапуск вместе с Windows;
+- при запуске проверяется новая версия на GitHub — обновиться можно в один клик.
 
-## Быстрый запуск (готовая сборка)
+## Быстрый запуск
 
-1. Скачай `FlyFile.exe` из GitHub Releases — один файл, сервер уже внутри, установка не нужна.
-2. Запусти `FlyFile.exe`.
-3. Кнопкой «Обзор…» выбери папку для файлов (по умолчанию `Documents\FlyFile`).
-4. По желанию поставь галочки «Код подключения» (сгенерируется 4-значный код,
-   он автоматически вшивается в QR), «Автозапуск при входе в Windows» и
-   «Проверять обновления» (по умолчанию включена).
-5. Нажми «Запустить сервер» — в окне появятся адрес и **QR-код**.
-6. Если Windows спросит про брандмауэр — **разреши** доступ.
+1. Скачайте `FlyFile.exe` из [Releases](https://github.com/kowareyuu-was-broken/FlyFile/releases) — один файл, ничего устанавливать не нужно.
+2. Запустите его и выберите папку для файлов (по умолчанию `Documents\FlyFile`).
+3. По желанию включите код подключения, автозапуск и проверку обновлений.
+4. Нажмите «Запустить сервер» — в окне появятся адрес и QR-код.
+5. Если Windows спросит про брандмауэр — разрешите доступ.
 
-Закрытие окна автоматически останавливает сервер.
+Закрытие окна останавливает сервер.
 
-## Обновления
+## Как пользоваться с телефона
 
-При запуске окна FlyFile тихо спрашивает GitHub Releases. Если вышла новая версия —
-появляется уведомление «Обновить / Отмена». По кнопке «Обновить» новый exe скачивается
-в фоне (прогресс виден в статусной строке) и подменяет себя сам, затем запускается
-заново. Сервер встроен в тот же exe, поэтому обновляется вместе с окном.
-Проверку можно выключить галочкой «Проверять обновления».
+1. Телефон и компьютер должны быть в одной Wi-Fi-сети.
+2. Отсканируйте QR-код камерой или введите адрес вручную — если код подключения включён, страница подхватит его сама.
+3. Перетащите файлы в зону загрузки или нажмите «Выбрать файлы» (на iPhone — только кнопка).
+4. Файлы загружаются по одному: у каждого свой прогресс и кнопка отмены.
+5. Готовые файлы появляются в списке «Уже сохранено» — оттуда их можно скачать на телефон или удалить.
 
 ## Запуск без окна (консоль)
 
 ```powershell
-.\FlyFile.exe --server                     # порт 8765, папка ~\Documents\FlyFile, без кода
-.\FlyFile.exe --server -port 9000          # другой порт
-.\FlyFile.exe --server -dest D:\drops      # другая папка сохранения
-.\FlyFile.exe --server -pin 4821           # требовать 4-значный код при подключении
-.\FlyFile.exe --server -maxmb 500          # лимит размера загружаемого файла в МБ (0 = без лимита)
-# код можно не передавать аргументом: $env:FLYFILE_PIN = '4821' (окно делает так же)
+.\FlyFile.exe --server              # порт 8765, папка ~\Documents\FlyFile, без кода
+.\FlyFile.exe --server -port 9000   # другой порт
+.\FlyFile.exe --server -dest D:\drops    # другая папка сохранения
+.\FlyFile.exe --server -pin 4821         # требовать 4-значный код
+.\FlyFile.exe --server -maxmb 500        # лимит размера загружаемого файла в МБ (0 = без лимита)
 ```
 
 Сервер напечатает адреса вида `http://192.168.x.x:8765`.
 
-## Как пользоваться с телефона
-
-1. Телефон и ПК должны быть в одной Wi-Fi-сети.
-2. Отсканируй QR-код камерой (или введи адрес вручную в браузере).
-   Если включён код подключения — он уже вшит в QR, страница подхватит его сама.
-   Без QR код можно ввести вручную в появившемся окне на странице.
-3. Перетащи файлы в зону загрузки или нажми «Выбрать файлы».
-   Файлы отправляются по одному; у каждого есть кнопка «отменить».
-4. Под каждым файлом виден прогресс; после загрузки появится имя сохранённого файла.
-5. Чтобы скачать файл с ПК, нажми «⬇ скачать» в списке «Уже сохранено».
-
 ## Сборка из исходников
 
-Нужны: Go 1.27 или новее (см. `go.mod`), Windows SDK (`rc.exe`) и компилятор C# из состава
-.NET Framework 4.x (`csc.exe` — уже есть в любой Windows).
+Понадобятся Go 1.27 или новее, Windows SDK (`rc.exe`) и компилятор C# (`csc.exe` — есть в любой Windows).
 
 ```powershell
 # сервер
 go build -trimpath -ldflags "-s -w" -o FlyFileServer.exe .
 
-# окно: иконка + манифест + сервер как встроенный ресурс
+# окно: иконка, манифест и сервер как встроенный ресурс
 rc.exe /nologo /fo flyfile.res flyfile.rc
 csc.exe /nologo /target:winexe /out:FlyFile.exe /r:System.dll /r:System.Drawing.dll /win32res:flyfile.res /resource:FlyFileServer.exe,FlyFileServer.exe version.cs launcher.cs
 csc.exe /nologo /target:exe /out:inject_manifest.exe inject_manifest.cs
 .\inject_manifest.exe FlyFile.exe flyfile.manifest
 ```
 
-`version.cs` — версия окна для заголовка и сравнения с GitHub; в релизах CI
-генерирует его из тега (`v1.2.0` → `1.2.0`).
+Готовые сборки публикуются автоматически по тегам `v*` через GitHub Actions.
 
-`flyfile.ico` можно перегенерировать из `makeicon.cs` (логотип: скруглённый синий
-бейдж с белой стрелкой).
-
-Готовые сборки публикуются автоматически: `.github/workflows/release.yml` по тегу
-`v*` прогоняет `go vet` + `go test`, собирает единый exe (сервер встроен как ресурс),
-прогоняет смоук-тесты и выкладывает его в GitHub Releases (вместе с `flyfile.ico`
-и контрольными суммами).
-
-## Структура проекта
-
-```
-FlyFile/
-├── main.go              # Go-сервер: загрузка, скачивание, QR, список, код
-├── main_test.go         # юнит-тесты: safeName, uniquePath, пагинация, удаление
-├── launcher.cs          # окно управления (C# WinForms, без зависимостей)
-├── version.cs           # версия окна (CI обновляет из тега при сборке)
-├── web/index.html       # страница для телефона
-├── flyfile.ico          # иконка-логотип (несколько размеров)
-├── flyfile.rc           # ресурс-скрипт (иконка)
-├── flyfile.manifest     # манифест Windows (DPI-масштабирование)
-├── makeicon.cs          # генератор ICO из логотипа
-├── inject_manifest.cs   # встраивание манифеста в exe
-├── test_flyfile.ps1     # смоук-тесты сервера (запуск: pwsh test_flyfile.ps1)
-├── .github/workflows/
-│   └── release.yml      # автосборка и GitHub Releases по тегу v*
-└── logo.svg             # логотип в векторе
-```
-
-## Поддержка
+## Поддержка и лицензия
 
 - [DonationAlerts](https://www.donationalerts.com/r/kowareyuu) — поддержка проекта;
-- [Telegram-канал](https://t.me/kowareyuuwasbroken) — новости и обновления.
+- [Telegram-канал](https://t.me/kowareyuuwasbroken) — новости и обновления;
+- лицензия MIT — см. [LICENSE](LICENSE).
 
-## Лицензия
+---
 
-MIT — см. [LICENSE](LICENSE).
+# FlyFile (English)
+
+Share files, photos and videos between your phone and your PC over your local Wi-Fi network — in both directions. No internet needed: everything stays inside your home network.
+
+The phone works through an ordinary browser: scan the QR code and the upload page opens. No separate app — the same server works from an iPhone too.
+
+Everything ships as a single `FlyFile.exe`: the server is embedded inside the control window, nothing to install.
+
+## Features
+
+- any files of any size — videos are not split into parts;
+- QR code with the address: scan it and the page opens on the phone;
+- connection code (PIN): strangers on the network can't connect;
+- upload queue: progress per file, any of them can be cancelled;
+- download files from the PC to the phone;
+- saved files are visible right on the page — delete anything you don't need;
+- autostart with Windows;
+- a version check on GitHub at startup — one-click update.
+
+## Quick start
+
+1. Download `FlyFile.exe` from [Releases](https://github.com/kowareyuu-was-broken/FlyFile/releases) — one file, nothing to install.
+2. Run it and pick a folder for the files (default `Documents\FlyFile`).
+3. Optionally enable the connection code, autostart and update check.
+4. Click "Start server" — the window shows the address and the QR code.
+5. If Windows asks about the firewall — allow access.
+
+Closing the window stops the server.
+
+## Using it from a phone
+
+1. The phone and the PC must be on the same Wi-Fi network.
+2. Scan the QR code with the camera, or type the address manually — with a connection code enabled, the page picks it up itself.
+3. Drag files into the upload area, or press "Choose files" (on iPhone — the button only).
+4. Files upload one by one, each with its own progress and a cancel button.
+5. Finished files appear in the "Already saved" list, where you can download them to the phone or delete them.
+
+## Running without the window (console)
+
+```powershell
+.\FlyFile.exe --server              # port 8765, folder ~\Documents\FlyFile, no code
+.\FlyFile.exe --server -port 9000   # another port
+.\FlyFile.exe --server -dest D:\drops    # another save folder
+.\FlyFile.exe --server -pin 4821         # require a 4-digit code
+.\FlyFile.exe --server -maxmb 500        # upload size limit in MB (0 = no limit)
+```
+
+The server prints addresses like `http://192.168.x.x:8765`.
+
+## Building from source
+
+You need Go 1.27 or newer, the Windows SDK (`rc.exe`) and the C# compiler (`csc.exe` — present on any Windows).
+
+```powershell
+# server
+go build -trimpath -ldflags "-s -w" -o FlyFileServer.exe .
+
+# window: icon, manifest and the server as an embedded resource
+rc.exe /nologo /fo flyfile.res flyfile.rc
+csc.exe /nologo /target:winexe /out:FlyFile.exe /r:System.dll /r:System.Drawing.dll /win32res:flyfile.res /resource:FlyFileServer.exe,FlyFileServer.exe version.cs launcher.cs
+csc.exe /nologo /target:exe /out:inject_manifest.exe inject_manifest.cs
+.\inject_manifest.exe FlyFile.exe flyfile.manifest
+```
+
+Ready builds are published automatically on `v*` tags via GitHub Actions.
+
+## Support and license
+
+- [DonationAlerts](https://www.donationalerts.com/r/kowareyuu) — support the project;
+- [Telegram channel](https://t.me/kowareyuuwasbroken) — news and updates;
+- MIT license — see [LICENSE](LICENSE).
